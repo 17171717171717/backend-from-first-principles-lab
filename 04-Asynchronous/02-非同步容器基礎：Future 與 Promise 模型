@@ -1,0 +1,130 @@
+2-非同步容器基礎：Future 與 Promise 模型
+
+## 概述
+
+在非同步後端系統中，**Future / Promise** 是用來代表「某個非同步操作最終會完成（或失敗）並產出結果」的標準抽象容器。無論是 Python 的 `asyncio.Future` / `Task`、Java 的 `CompletableFuture`、C++ 的 `std::future`，還是 Rust 的 `Future`，其核心設計理念都是相同的：取代容易失控的巢狀回呼（Callback Hell），提供可組合、可傳遞、且具統一錯誤通道的非同步介面。
+
+---
+
+## 1. 為什麼需要 Future / Promise？（解決回呼地獄）
+
+在早期的事件驅動程式中，連續的非同步操作必須透過層層嵌套的回呼函式串接，導致：
+* **控制權反轉（Inversion of Control）**：把後續邏輯交給外部函式呼叫，難以保證它是否只會被呼叫一次。
+* **錯誤處理分散**：每一層回呼都必須重複檢查錯誤。
+* **難以組合**：很難簡潔地表達「等待三個請求同時完成」或「誰先回來就用誰」。
+
+Future / Promise 透過將「非同步操作的狀態與結果」實體化為一個**物件（Value Container）**，讓非同步任務可以被當成一般變數傳遞、組合與統一處理異常。
+
+---
+
+## 2. 核心狀態機與不可變性（Immutability）
+
+一個 Future / Promise 物件在生命週期中只會處於以下三種狀態之一：
+
+| 狀態 | 說明 |
+| :--- | :--- |
+| **Pending（進行中）** | 初始狀態，操作尚未完成（既未成功也未失敗）。 |
+| **Fulfilled / Done（已完成）** | 操作成功完成，容器內保存了回傳值（Result）。 |
+| **Rejected / Failed（已失敗）** | 操作失敗，容器內保存了異常原因（Exception）。 |
+
+```
+Pending ──▶ Fulfilled (附帶回傳值)
+   │
+   └──────▶ Rejected (附帶異常物件)
+```
+
+> **核心原則（Immutability）**：狀態轉換是**單向且不可逆的**。一旦進入 `Fulfilled` 或 `Rejected`（合稱 Settled），該容器的結果就會被永久鎖定，後續任何重複設定結果或異常的行為都會被拒絕或忽略。
+
+---
+
+## 3. 建立與消費 Future（Python `asyncio` 實戰）
+
+在 Python 中，`asyncio.Future` 是最底層的非同步容器，而 `asyncio.Task` 是它的子類別（用來包裝並排程協程）。
+
+### 建立與設定 Future 狀態
+
+```python
+import asyncio
+
+async def simulate_db_fetch(future: asyncio.Future, user_id: int):
+    await asyncio.sleep(0.5)  # 模擬非阻塞 I/O
+    users = {1: {"name": "Alice"}, 2: {"name": "Bob"}}
+
+    if user_id in users:
+        future.set_result(users[user_id])       # 轉為 Fulfilled
+    else:
+        future.set_exception(KeyError(f"User {user_id} not found"))  # 轉為 Rejected
+
+async def main():
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    # 啟動背景任務去填充這個 future
+    asyncio.create_task(simulate_db_fetch(future, user_id=1))
+
+    try:
+        # 消費結果（對應 .then）
+        user = await future
+        print("找到使用者:", user)
+    except KeyError as e:
+        # 捕獲異常（對應 .catch）
+        print("查詢失敗:", e)
+    finally:
+        # 資源清理（對應 .finally，無論成功或失敗皆會執行）
+        print("查詢流程結束")
+```
+
+### 快速建立已結算的 Future（常用於單元測試與快取命中）
+
+當資料已經在記憶體快取中，或撰寫 Mock 測試時，可以直接建立已完成的 Future：
+
+```python
+async def get_cached_future(value):
+    future = asyncio.get_running_loop().create_future()
+    future.set_result(value)
+    return future
+```
+
+---
+
+## 4. 回呼註冊與排程優先級
+
+在底層實作中，當一個 Future 狀態轉變為 Settled 時，它會觸發所有掛載在上面的回呼（在 Python 中透過 `future.add_done_callback()`，或喚醒正在 `await` 它的協程）。
+
+```python
+def on_complete(fut: asyncio.Future):
+    if fut.exception():
+        print("背景通知：任務失敗", fut.exception())
+    else:
+        print("背景通知：任務成功", fut.result())
+
+# 註冊完成後的回呼
+future.add_done_callback(on_complete)
+```
+
+> **排程特性**：Future 完成後的續接任務（Continuation）通常會被排入 Event Loop 的**高優先級佇列（Microtask / Ready Queue）**，確保當前同步堆疊清空後能盡快接續執行，而不會被排在大量外部 I/O 或計時器之後。
+
+---
+
+## 5. 常見反模式與踩坑點（Common Pitfalls）
+
+### 陷阱 1：未處理的異常（Unhandled Exception）
+如果一個背景 Task / Future 發生了異常，但從來沒有任何地方 `await` 它或檢查它的 `exception()`，這個錯誤就會變成「未處理的異常」（在生產環境可能導致靜默失敗或觸發 Runtime 警報）。
+* **解法**：所有啟動的任務都必須被 `await`、放入 `TaskGroup`，或是掛載 `add_done_callback` 統一記錄異常。
+
+### 陷阱 2：忘記在 `finally` 中釋放資源
+當非同步操作中途拋出異常時，如果連線釋放、鎖（Lock）解鎖或暫存檔清理寫在正常流程後方，就會被跳過而造成資源洩漏。
+* **解法**：永遠使用 `try / except / finally` 或非同步上下文管理器（`async with`）確保清理邏輯必定執行。
+
+### 陷阱 3：重複呼叫 `set_result` / `set_exception`
+在手動操作底層 Future 時，如果多個事件源（例如 Timeout 與正常回應同時到達）都嘗試去設定同一個 Future，第二次設定會拋出 `InvalidStateError`。
+* **解法**：設定前務必先檢查 `if not future.done():`。
+
+---
+
+## 重點整理
+
+* **Future / Promise** 將非同步操作的「未來結果」抽象為一個可傳遞、可組合的狀態容器。
+* 具備三種狀態（`Pending`、`Fulfilled`、`Rejected`），且一旦結算即**不可變（Immutable）**。
+* 透過標準的成功、失敗與清理通道（`try / except / finally`），徹底解決傳統回呼函式的嵌套與錯誤處理分散問題。
+* 手動操作底層 Future 時，務必防範未處理異常與重複設定狀態（`future.done()`）。

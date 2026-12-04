@@ -1,0 +1,550 @@
+# JavaScript 中的閉包（Closures）
+
+## 概述
+
+**閉包（Closure）** 是指一個函式即使在其外層函式已經執行結束後，仍然能夠記住並存取外層作用域中的變數。閉包是 JavaScript 中最強大、卻也最常被誤解的特性之一。它能實現資料私有化、函式工廠以及許多進階的設計模式。
+
+---
+
+## 什麼是閉包？
+
+用最簡單的話來說：**閉包就是「函式」以及它被宣告當下所處的「詞法環境（Lexical Environment）」的組合。**
+
+```javascript
+function outer() {
+  const message = "Hello from outer!";
+
+  function inner() {
+    console.log(message); // inner() 記住了 message
+  }
+
+  return inner;
+}
+
+const closureFn = outer();
+closureFn(); // "Hello from outer!"
+```
+
+即使 `outer()` 已經執行完畢且其執行環境已經從呼叫堆疊中移除，`closureFn()` 依然能夠存取 `message`。這就是閉包！
+
+---
+
+## 閉包的運作原理
+
+當一個函式被定義時，JavaScript 會捕獲它的**詞法環境**（定義當下所在作用域中的變數）。這個環境會被「封閉（closed over）」起來，並隨著該函式一起到處移動。
+
+```javascript
+function makeCounter() {
+  let count = 0; // 外層作用域中的變數
+
+  return {
+    increment: function() {
+      count++;     // 閉包存取 count
+      return count;
+    },
+    decrement: function() {
+      count--;
+      return count;
+    },
+    getCount: function() {
+      return count;
+    }
+  };
+}
+
+const counter = makeCounter();
+
+console.log(counter.increment()); // 1
+console.log(counter.increment()); // 2
+console.log(counter.decrement()); // 1
+console.log(counter.getCount());  // 1
+
+// 無法直接從外部存取 count！
+// console.log(counter.count); // undefined
+```
+
+**背後發生了什麼事：**
+1. `makeCounter` 建立了一個區域變數 `count`
+2. 它回傳一個包含三個函式的物件
+3. 這三個函式都對 `count` 形成了閉包
+4. 即使 `makeCounter` 執行完畢，回傳的函式仍保有對 `count` 的存取權
+5. `count` 變成了「私有」變數——外部無法直接讀取或修改它
+
+---
+
+## 閉包的實務應用
+
+### 1. 資料私有化（私有變數）
+
+在 ES2022 之前，JavaScript 的類別沒有真正的私有欄位，但透過閉包可以達到完全相同的封裝效果：
+
+```javascript
+function createBankAccount(initialBalance) {
+  let balance = initialBalance; // 私有變數
+
+  return {
+    deposit(amount) {
+      if (amount > 0) {
+        balance += amount;
+        return `Deposited $${amount}. New balance: $${balance}`;
+      }
+      return "Invalid amount";
+    },
+    withdraw(amount) {
+      if (amount > 0 && amount <= balance) {
+        balance -= amount;
+        return `Withdrawn $${amount}. New balance: $${balance}`;
+      }
+      return "Insufficient funds or invalid amount";
+    },
+    getBalance() {
+      return `Current balance: $${balance}`;
+    }
+  };
+}
+
+const account = createBankAccount(1000);
+console.log(account.getBalance());   // "Current balance: $1000"
+console.log(account.deposit(500));   // "Deposited $500. New balance: $1500"
+console.log(account.withdraw(200));  // "Withdrawn $200. New balance: $1300"
+// console.log(account.balance);     // undefined — 無法直接存取！
+```
+
+### 2. 函式工廠（Function Factories）
+
+```javascript
+function makeMultiplier(factor) {
+  return function(number) {
+    return number * factor;
+  };
+}
+
+const double = makeMultiplier(2);
+const triple = makeMultiplier(3);
+const quadruple = makeMultiplier(4);
+
+console.log(double(5));    // 10
+console.log(triple(5));    // 15
+console.log(quadruple(5)); // 20
+```
+
+每一個回傳的函式都各自「封閉」了屬於自己的 `factor` 值。
+
+### 3. 在事件處理器中維護狀態
+
+```javascript
+function setupButton(buttonId) {
+  let clickCount = 0;
+
+  document.getElementById(buttonId).addEventListener("click", function() {
+    clickCount++;
+    console.log(`Button clicked ${clickCount} times`);
+  });
+}
+
+// 每顆按鈕都擁有各自獨立的 clickCount
+setupButton("btn1");
+setupButton("btn2");
+```
+
+### 4. 搭配閉包的記憶化（Memoization）
+
+```javascript
+function memoize(fn) {
+  const cache = {}; // 私有快取
+
+  return function(...args) {
+    const key = JSON.stringify(args);
+
+    if (key in cache) {
+      console.log("Returning from cache");
+      return cache[key];
+    }
+
+    console.log("Computing result");
+    const result = fn.apply(this, args);
+    cache[key] = result;
+    return result;
+  };
+}
+
+const slowAdd = memoize(function(a, b) {
+  // 模擬耗時運算
+  for (let i = 0; i < 100000000; i++) {}
+  return a + b;
+});
+
+console.log(slowAdd(5, 3)); // Computing... 8
+console.log(slowAdd(5, 3)); // Returning from cache... 8
+console.log(slowAdd(2, 7)); // Computing... 9
+```
+
+### 5. 模組模式（Module Pattern）
+
+在 ES6 模組出現之前，閉包是建立封裝模組的主要方式：
+
+```javascript
+const myModule = (function() {
+  // 私有變數與私有函式
+  let privateVar = 0;
+
+  function privateMethod() {
+    console.log("I'm private");
+  }
+
+  // 對外公開的 API
+  return {
+    publicMethod: function() {
+      privateVar++;
+      privateMethod();
+      console.log(`Private var is now: ${privateVar}`);
+    },
+    getPrivateVar: function() {
+      return privateVar;
+    }
+  };
+})();
+
+myModule.publicMethod();               // "I'm private", "Private var is now: 1"
+console.log(myModule.getPrivateVar()); // 1
+// myModule.privateMethod();           // Error!
+```
+
+---
+
+## 迴圈中的閉包：經典面試陷阱
+
+這是最常考的閉包面試題：
+
+```javascript
+// ❌ 錯誤 — 所有函式都會印出相同的值
+for (var i = 0; i < 3; i++) {
+  setTimeout(function() {
+    console.log(i); // 3, 3, 3（不是 0, 1, 2！）
+  }, 100);
+}
+```
+
+**為什麼？** 因為這三個閉包共享同一個全域（或函式）作用域的 `var i`。等到計時器到期執行時，迴圈早就跑完了，此時 `i` 的值已經是 `3`。
+
+### 解法 1：使用 `let`（區塊作用域）
+
+```javascript
+// ✅ 正確 — 每一輪迴圈都會建立各自獨立的 i
+for (let i = 0; i < 3; i++) {
+  setTimeout(function() {
+    console.log(i); // 0, 1, 2
+  }, 100);
+}
+```
+
+### 解法 2：立即執行函式（IIFE）
+
+```javascript
+// ✅ 正確 — ES6 之前針對 var 的傳統解法
+for (var i = 0; i < 3; i++) {
+  (function(capturedI) {
+    setTimeout(function() {
+      console.log(capturedI); // 0, 1, 2
+    }, 100);
+  })(i);
+}
+```
+
+### 解法 3：拆分成獨立函式
+
+```javascript
+function createTimeout(value) {
+  setTimeout(function() {
+    console.log(value);
+  }, 100);
+}
+
+for (var i = 0; i < 3; i++) {
+  createTimeout(i); // 0, 1, 2
+}
+```
+
+---
+
+## 閉包的作用域鏈（Scope Chain）
+
+閉包可以存取多層巢狀外層作用域中的變數：
+
+```javascript
+function grandparent() {
+  const grandparentVar = "Grandpa";
+
+  function parent() {
+    const parentVar = "Dad";
+
+    function child() {
+      const childVar = "Son";
+      console.log(grandparentVar); // "Grandpa" — 來自 grandparent 作用域
+      console.log(parentVar);      // "Dad" — 來自 parent 作用域
+      console.log(childVar);       // "Son" — 來自自身作用域
+    }
+
+    return child;
+  }
+
+  return parent;
+}
+
+const parentFn = grandparent();
+const childFn = parentFn();
+childFn();
+```
+
+**`child()` 的作用域鏈：**
+```
+child() 作用域 → parent() 作用域 → grandparent() 作用域 → 全域作用域
+```
+
+---
+
+## 閉包與記憶體管理
+
+只要閉包函式還存在，它所參考的外層變數就會一直保留在記憶體中不會被回收：
+
+```javascript
+function createHeavyData() {
+  const hugeArray = new Array(1000000).fill("data");
+
+  return {
+    getLength: function() {
+      return hugeArray.length;
+    }
+  };
+}
+
+let data = createHeavyData();
+// hugeArray 會一直留在記憶體中，因為 data.getLength 閉包參考著它
+
+// 若要釋放記憶體，必須移除參考：
+data = null; // 現在 hugeArray 就能被垃圾回收（GC）了
+```
+
+> 務必留意閉包是否不必要地抓著大型物件的參考不放。
+
+---
+
+## 實用設計模式
+
+### `once`（只執行一次的函式）
+
+```javascript
+function once(fn) {
+  let called = false;
+  let result;
+
+  return function(...args) {
+    if (!called) {
+      called = true;
+      result = fn.apply(this, args);
+    }
+    return result;
+  };
+}
+
+const initialize = once(() => {
+  console.log("Initializing...");
+  return { status: "ready" };
+});
+
+initialize(); // "Initializing..."
+initialize(); // 無輸出，直接回傳快取結果
+```
+
+### 速率限制器（Rate Limiter）
+
+```javascript
+function rateLimiter(fn, limitMs) {
+  let lastCall = 0;
+
+  return function(...args) {
+    const now = Date.now();
+    if (now - lastCall >= limitMs) {
+      lastCall = now;
+      return fn.apply(this, args);
+    }
+    console.log("Rate limited!");
+  };
+}
+
+const limitedLog = rateLimiter((msg) => console.log(msg), 1000);
+
+limitedLog("First");   // "First"
+limitedLog("Second");  // "Rate limited!"
+```
+
+### 可自訂步進值的計數器
+
+```javascript
+function makeCounter(start = 0, step = 1) {
+  let count = start;
+
+  return {
+    next: function() {
+      const current = count;
+      count += step;
+      return current;
+    },
+    current: function() {
+      return count;
+    },
+    reset: function() {
+      count = start;
+    }
+  };
+}
+
+const counter = makeCounter(10, 5);
+console.log(counter.next());    // 10
+console.log(counter.next());    // 15
+console.log(counter.current()); // 20
+```
+
+---
+
+## 常見陷阱
+
+### 陷阱 1：意外共享狀態
+
+```javascript
+function createButtons(n) {
+  const buttons = [];
+
+  for (var i = 0; i < n; i++) {
+    buttons.push({
+      click: function() {
+        console.log(`Button ${i} clicked`);
+      }
+    });
+  }
+
+  return buttons;
+}
+
+const btns = createButtons(3);
+btns[0].click(); // "Button 3 clicked" — 全部共享同一個 i！
+btns[1].click(); // "Button 3 clicked"
+```
+
+**修正方式：** 使用 `let` 或 IIFE 來捕獲當下的值。
+
+### 陷阱 2：意外暴露閉包變數的修改權
+
+```javascript
+function createCounter() {
+  let count = 0;
+
+  return {
+    increment: () => ++count,
+    decrement: () => --count,
+    // 不小心暴露了直接存取與修改的管道
+    get count() { return count; },
+    set count(val) { count = val; } // 危險！
+  };
+}
+```
+
+### 陷阱 3：閉包造成的記憶體洩漏（Memory Leaks）
+
+```javascript
+function attachListeners() {
+  const largeData = fetchLargeData();
+
+  document.getElementById("btn").addEventListener("click", function() {
+    // 這個閉包會永遠抓著 largeData 的參考不放
+    console.log(largeData[0]);
+  });
+}
+```
+
+**修正方式：** 在不需要時移除事件監聽器，或避免在閉包中直接捕獲龐大的資料結構。
+
+---
+
+## 實作練習
+
+### 練習 1：附帶歷史紀錄的私有計數器
+
+建立一個能追蹤所有歷史數值的計數器。
+
+```javascript
+const counter = createHistoryCounter();
+counter.increment(); // 1
+counter.increment(); // 2
+counter.increment(); // 3
+counter.decrement(); // 2
+console.log(counter.getHistory()); // [1, 2, 3, 2]
+```
+
+### 練習 2：偏函式應用（Partial Application）
+
+使用閉包實作一個偏函式應用工具函式。
+
+```javascript
+function partial(fn, ...fixedArgs) {
+  // 在這裡寫下你的程式碼
+}
+
+const add5 = partial((a, b) => a + b, 5);
+console.log(add5(10)); // 15
+```
+
+### 練習 3：指數退避重試（Retry with Delay）
+
+建立一個函式，以指數退避（Exponential Backoff）的方式重試另一個函式。
+
+```javascript
+function retryWithDelay(fn, maxRetries, delayMs) {
+  // 回傳一個函式，最多重試 fn 達 maxRetries 次，
+  // 且每次重試的延遲時間加倍
+}
+```
+
+### 練習 4：具過期時間的快取（Cache with Expiry）
+
+建立一個記憶化函式，讓快取的值在指定時間後過期。
+
+```javascript
+function memoizeWithExpiry(fn, ttlMs) {
+  // 快取運算結果，但超過 ttlMs 毫秒後需重新計算
+}
+```
+
+### 練習 5：事件發射器（Event Emitter / Pub-Sub）
+
+使用閉包實作一個簡易的事件發射器。
+
+```javascript
+const emitter = createEmitter();
+emitter.on("greet", name => console.log(`Hello, ${name}`));
+emitter.emit("greet", "Alice"); // "Hello, Alice"
+```
+
+---
+
+## 重點整理
+
+- **閉包（Closure）**是指一個能持續存取其外層作用域變數的函式
+- 每當在一個函式內部定義另一個函式時，就會產生閉包
+- 閉包可實現**資料私有化**、**狀態維護**與**函式工廠**
+- **迴圈閉包陷阱**源於 `var` 是函式作用域；改用 `let` 即可解決
+- 閉包會形成**作用域鏈**，可存取所有外層包覆作用域中的變數
+- 留意**記憶體影響**——閉包會讓被參考的資料持續存活在記憶體中
+- **模組模式（Module Pattern）**利用閉包來建立封裝好的 API
+
+---
+
+## 下一步
+
+閉包是以下進階主題的重要基礎：
+- **回呼函式（Callbacks）** — 傳遞能保留自身作用域的函式
+- **Promise** — `.then()` 中的回呼函式會形成閉包
+- **Async/Await** — `await` 取得的數值會被閉包捕獲
+- **函式式程式設計（Functional Programming）** — 純函式與高階設計模式
+
+祝寫 Code 愉快！🚀

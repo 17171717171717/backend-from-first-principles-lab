@@ -1,0 +1,207 @@
+6- 非同步協程與 Async/Await 架構（Coroutines & Structured Concurrency）
+
+## 概述
+
+**`async/await`** 是現代後端語言（Python、C#、Rust、Kotlin、Swift 等）廣泛採用的**協程（Coroutine）語法抽象**。它建立在 Future / Promise 與 Event Loop 之上，讓開發者能用「由上而下的同步閱讀方式」撰寫「底層非阻塞的非同步邏輯」，同時保有清晰的呼叫堆疊（Stack Trace）與標準的 `try / except` 錯誤處理機制。
+
+---
+
+## 1. 協程（Coroutine）的核心運作原理
+
+### `async` 與 `await` 在底層做了什麼？
+* **`async def`**：定義一個**協程函式（Coroutine Function）**。呼叫它時，程式碼**不會立刻執行**，而是回傳一個協程物件（Coroutine Object），等待被 Event Loop 排程: 它不會立刻執行裡面的程式碼，而是會回傳一個協程物件，等待後續被排程執行。
+* **`await`**：代表一個**協作式讓出點（Cooperative Yield Point）**。
+  1. 當程式執行到 `await` 一個耗時 I/O 時，目前的協程會**暫停（Suspend）**並保存局部狀態（Frame）。
+  2. **主執行緒不會被阻塞**：控制權立刻交還給 Event Loop，去執行其他就緒的協程。
+  3. 等底層 I/O 完成後，Event Loop 再將該協程喚醒（Resume），從暫停的下一行繼續執行。
+
+```python
+import asyncio
+
+async def fetch_user_profile(user_id: int) -> dict:
+    # 1. 遇到 await，暫停此協程並讓出控制權給 Event Loop
+    await asyncio.sleep(0.5)  # 模擬非阻塞網路 I/O
+    # 2. I/O 完成後恢復執行
+    return {"id": user_id, "name": "Alice"}
+```
+
+---
+
+## 2. 錯誤處理與局部降級（Error Handling & Isolation）
+
+相比傳統的 Callback 或鏈式呼叫，`async/await` 讓非同步錯誤能直接融入標準的 `try / except / finally` 控制流，並且更容易做到**錯誤隔離（Error Isolation）**與**異常包裝（Exception Chaining）**。
+
+### 異常包裝與向上拋出（保留原始原因）
+在分層架構（Controller $\rightarrow$ Service $\rightarrow$ Repository）中，底層錯誤應被記錄並轉換為領域異常（Domain Exception），同時保留原始 Stack Trace（`from e`）：
+
+```python
+class PaymentServiceError(Exception):
+    pass
+
+async def process_payment(order_id: str):
+    try:
+        order = await fetch_order(order_id)
+        return await charge_gateway(order["total"])
+    except Exception as e:
+        # 記錄 Log 並包裝成業務層異常，保留原始根因 (cause)
+        print(f"[ERROR] 訂單 {order_id} 扣款失敗: {e}")
+        raise PaymentServiceError("無法完成付款") from e
+```
+
+### 多區塊隔離與降級（Partial Failure Handling）
+將核心依賴與非核心依賴拆進不同的 `try / except` 區塊，避免次要服務失敗拖垮主流程：
+
+```python
+async def load_user_dashboard(user_id: int) -> dict:
+    # 核心資料：若失敗則降級為訪客
+    try:
+        user = await fetch_user(user_id)
+    except Exception:
+        user = {"id": 0, "name": "Guest"}
+
+    # 次要資料：若失敗則回傳空清單，不影響頁面渲染
+    try:
+        orders = await fetch_orders(user["id"])
+    except Exception:
+        orders = []
+
+    return {"user": user, "orders": orders}
+```
+
+---
+
+## 3. 迴圈中的非同步執行策略（Sequential vs. Parallel）
+
+在批次處理多筆資料時，**「循序等待」與「並行派發」的延遲差異極大**。
+
+### 策略 A：循序執行（Sequential）
+適用場景：任務有先後順序依賴、或需要嚴格控制對下游的請求節奏（例如避免觸發對方 Rate Limit）。
+總耗時：$T_{\text{total}} = \sum T_i$。
+
+```python
+async def process_users_sequential(user_ids: list[int]) -> list[dict]:
+    results = []
+    for uid in user_ids:
+        # 每次迭代都會等上一筆完成才發下一筆
+        user = await fetch_user(uid)
+        results.append(user)
+    return results
+```
+
+### 策略 B：並行執行（Parallel）
+適用場景：各筆資料彼此獨立，追求最低總延遲。
+總耗時：$T_{\text{total}} \approx \max(T_i)$。
+
+```python
+async def process_users_parallel(user_ids: list[int]) -> list[dict]:
+    # 同時派發所有 I/O 請求，並等待全部完成
+    return await asyncio.gather(*(fetch_user(uid) for uid in user_ids))
+```
+
+### 策略 C：帶並發上限的並行（Bounded Concurrency）
+生產環境最推薦的做法——結合 `Semaphore`，兼顧低延遲與保護下游：
+
+```python
+async def process_users_bounded(user_ids: list[int], limit: int = 5) -> list[dict]:
+    sem = asyncio.Semaphore(limit)
+
+    async def _worker(uid: int):
+        async with sem:
+            return await fetch_user(uid)
+
+    return await asyncio.gather(*(_worker(uid) for uid in user_ids))
+```
+
+---
+
+## 4. 結構化並發（Structured Concurrency）
+
+現代非同步架構強調**結構化並發**（Python 3.11+ 的 `asyncio.TaskGroup`、Go 的 `errgroup`）：
+* **核心原則**：所有在區塊內啟動的背景任務，其生命週期都嚴格綁定在該區塊內。
+* **自動取消與清理**：只要其中一個子任務拋出異常，框架會**自動取消（Cancel）其餘還在執行的兄弟任務**，避免產生孤兒任務（Orphan Tasks）與資源洩漏。
+
+```python
+with open("data.txt", "r", encoding="utf-8") as f:
+  content = f.read()
+# 離開區塊後，f 會自動關閉
+
+
+import asyncio
+
+async def fetch_order_bundle(user_id: int):
+    # Python 3.11+ 結構化並發：任一失敗會自動取消其他仍在跑的任務
+    async with asyncio.TaskGroup() as tg:
+        user_task = tg.create_task(fetch_user(user_id))
+        orders_task = tg.create_task(fetch_orders(user_id))
+
+    # 離開 async with 區塊時，保證所有任務皆已完成
+    return {"user": user_task.result(), "orders": orders_task.result()}
+```
+
+---
+
+## 5. 生產環境常見反模式（Common Pitfalls）
+
+### 陷阱 1：忘記 `await`（未執行的協程）
+```python
+# ❌ 錯誤：沒加 await，只建立了一個 Coroutine 物件，根本沒執行！
+async def bad_handler():
+    data = fetch_user(1)  # RuntimeWarning: coroutine 'fetch_user' was never awaited
+
+# ✅ 正確
+async def good_handler():
+    data = await fetch_user(1)
+```
+
+### 陷阱 2：在 `async` 函式中混入同步阻塞呼叫
+```python
+import time
+import requests
+
+# ❌ 致命錯誤：time.sleep 與 requests.get 會卡死整個 Event Loop
+async def blocking_handler():
+    time.sleep(2)
+    return requests.get("https://api.example.com")
+
+# ✅ 正確：使用非阻塞版本，或透過 to_thread 卸載到背景執行緒池
+async def non_blocking_handler():
+    await asyncio.sleep(2)
+    return await asyncio.to_thread(requests.get, "https://api.example.com")
+```
+
+### 陷阱 3：吞掉 `CancelledError` 導致無法優雅關機
+當伺服器收到 `SIGTERM` 準備優雅關機（Graceful Shutdown）或請求逾時時，Event Loop 會向協程注入 `asyncio.CancelledError`。
+* 在 Python 3.8+ 中，`CancelledError` 繼承自 `BaseException`（而非 `Exception`），所以 `except Exception:` 不會誤抓它；但如果寫了裸的 `except:` 或 `except BaseException:` 卻沒重新 `raise`，會導致任務無法被取消、服務卡死無法關閉。
+
+### 陷阱 4：無意義的 `async` 宣告（Function Coloring 污染）
+如果一個函式內部完全沒有 I/O 或 `await`（例如純數學計算、資料格式轉換），**不要**將它宣告為 `async def`，保持一般同步函式即可，減少呼叫端負擔與排程開銷。
+
+---
+
+## 6. 實戰非同步模式：非阻塞輪詢（Polling with Timeout）
+
+```python
+import asyncio
+
+async def poll_job_status(job_id: str, interval: float = 1.0, max_attempts: int = 30):
+    for _ in range(max_attempts):
+        status = await check_job(job_id)
+        if status["state"] == "COMPLETED":
+            return status["result"]
+        if status["state"] == "FAILED":
+            raise RuntimeError(f"Job {job_id} failed")
+
+        # 非阻塞等待，期間 Event Loop 可繼續服務其他請求
+        await asyncio.sleep(interval)
+
+    raise TimeoutError(f"Job {job_id} polling exceeded {max_attempts} attempts")
+```
+
+---
+
+## 重點整理
+
+* **`async/await`** 是協作式多工（Cooperative Multitasking）的語法抽象：`await` 暫停當前協程但**不阻塞主執行緒**。
+* 善用 `try / except` 搭配 `raise ... from e` 保留錯誤脈絡，並針對非核心依賴做局部降級。
+* 迴圈處理批次 I/O 時，依業務需求選擇**循序（`for` + `await`）**或**限流並行（`Semaphore` + `gather`）**。
+* 優先採用**結構化並發（`TaskGroup`）**管理子任務生命週期，防止孤兒任務與資源洩漏。

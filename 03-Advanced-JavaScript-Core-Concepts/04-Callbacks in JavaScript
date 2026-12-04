@@ -1,0 +1,600 @@
+4. JavaScript 中的回呼函式（Callbacks）
+
+## 概述
+
+**回呼函式（Callback）**是指被當作參數傳遞給另一個函式的函式，接著它會在該外層函式內部被呼叫，以完成某項特定操作。回呼函式是 JavaScript 非同步程式設計的基石，也是最值得掌握的核心模式之一。
+
+---
+
+## 什麼是回呼函式？
+
+用最簡單的話來說，回呼函式就是一個你交給其他函式、讓它在稍後執行的函式。
+
+```javascript
+function greet(name, callback) {
+  console.log("Hello, " + name);
+  callback();
+}
+
+function sayGoodbye() {
+  console.log("Goodbye!");
+}
+
+greet("Alice", sayGoodbye);
+
+// 輸出：
+// Hello, Alice
+// Goodbye!
+```
+
+函式 `sayGoodbye` 作為回呼函式被傳入 `greet`，並在打招呼之後被執行。
+
+---
+
+## 同步回呼函式（Synchronous Callbacks）
+
+這類回呼函式會立刻執行，在執行完成前會阻塞後續程式碼的進行。
+
+### 陣列方法
+
+```javascript
+const numbers = [1, 2, 3, 4, 5];
+
+// 搭配回呼函式的 forEach
+numbers.forEach(function(num) {
+  console.log(num * 2);
+});
+
+// 搭配回呼函式的 map
+const doubled = numbers.map(num => num * 2);
+
+// 搭配回呼函式的 filter
+const evens = numbers.filter(num => num % 2 === 0);
+
+// 搭配回呼函式的 reduce
+const sum = numbers.reduce((acc, num) => acc + num, 0);
+```
+
+### 自訂同步回呼函式
+
+```javascript
+function processData(data, processor) {
+  const results = [];
+  for (const item of data) {
+    results.push(processor(item));
+  }
+  return results;
+}
+
+const numbers = [1, 2, 3];
+const squared = processData(numbers, n => n * n);
+console.log(squared); // [1, 4, 9]
+```
+
+---
+
+## 非同步回呼函式（Asynchronous Callbacks）
+
+這類回呼函式會在某項非同步操作完成後才執行——例如網路請求結束、計時器到期，或使用者點擊按鈕。
+
+### `setTimeout`
+
+```javascript
+console.log("Start");
+
+setTimeout(function() {
+  console.log("這行會在 2 秒後執行");
+}, 2000);
+
+console.log("End");
+
+// 輸出：
+// Start
+// End
+// 這行會在 2 秒後執行（2 秒後）
+```
+
+### 事件監聽器（Event Listeners）
+
+```javascript
+document.getElementById("myButton").addEventListener("click", function() {
+  console.log("Button clicked!");
+});
+```
+
+### 讀取檔案（Node.js）
+
+```javascript
+const fs = require("fs");
+
+fs.readFile("file.txt", "utf8", function(error, data) {
+  if (error) {
+    console.error("讀取檔案發生錯誤：", error);
+    return;
+  }
+  console.log("檔案內容：", data);
+});
+
+console.log("正在讀取檔案...");
+```
+
+---
+
+## 回呼模式（The Callback Pattern）
+
+標準的回呼函式會將**錯誤（error）**作為第一個參數，**結果（result）**作為第二個參數：
+
+```javascript
+function fetchData(callback) {
+  // 模擬非同步操作
+  setTimeout(() => {
+    const success = Math.random() > 0.5;
+
+    if (success) {
+      callback(null, { data: "Some data" });
+    } else {
+      callback(new Error("Failed to fetch data"), null);
+    }
+  }, 1000);
+}
+
+// 使用回呼函式
+fetchData(function(error, result) {
+  if (error) {
+    console.error("Error:", error.message);
+    return;
+  }
+  console.log("Success:", result);
+});
+```
+
+這種**錯誤優先回呼（Error-First Callback）**模式（也稱為 Node.js 風格）是業界的標準慣例。
+
+---
+
+## 回呼地獄（Callback Hell / Pyramid of Doom）
+
+當你有多個層層嵌套的非同步操作時，回呼函式會變得縮排極深且難以閱讀：
+
+```javascript
+getUserData(userId, function(error, user) {
+  if (error) {
+    console.error(error);
+    return;
+  }
+
+  getOrders(user.id, function(error, orders) {
+    if (error) {
+      console.error(error);
+      return;
+    }
+
+    getProducts(orders[0].id, function(error, products) {
+      if (error) {
+        console.error(error);
+        return;
+      }
+
+      getReviews(products[0].id, function(error, reviews) {
+        if (error) {
+          console.error(error);
+          return;
+        }
+
+        console.log(reviews);
+      });
+    });
+  });
+});
+```
+
+### 回呼地獄的問題
+
+1. **難以閱讀** — 過深的縮排讓程式碼流程難以追蹤
+2. **重複的錯誤處理** — 每一層都必須重複撰寫錯誤檢查
+3. **難以維護** — 新增或移除其中一個步驟都非常痛苦
+4. **缺乏線性流程** — 實際執行順序與程式碼由上而下的閱讀順序不一致
+
+---
+
+## 解決回呼地獄
+
+### 解法 1：具名函式（Named Functions）
+
+```javascript
+function handleReviews(error, reviews) {
+  if (error) {
+    console.error(error);
+    return;
+  }
+  console.log(reviews);
+}
+
+function handleProducts(error, products) {
+  if (error) {
+    console.error(error);
+    return;
+  }
+  getReviews(products[0].id, handleReviews);
+}
+
+function handleOrders(error, orders) {
+  if (error) {
+    console.error(error);
+    return;
+  }
+  getProducts(orders[0].id, handleProducts);
+}
+
+function handleUser(error, user) {
+  if (error) {
+    console.error(error);
+    return;
+  }
+  getOrders(user.id, handleOrders);
+}
+
+getUserData(userId, handleUser);
+```
+
+這樣寫比較乾淨，但會把原本相關聯的邏輯分散到許多不同的函式中。
+
+### 解法 2：Promise（現代做法）
+
+Promise 提供了更乾淨的方式來串聯非同步操作：
+
+```javascript
+getUserData(userId)
+  .then(user => getOrders(user.id))
+  .then(orders => getProducts(orders[0].id))
+  .then(products => getReviews(products[0].id))
+  .then(reviews => console.log(reviews))
+  .catch(error => console.error(error));
+```
+
+### 解法 3：Async/Await（最簡潔）
+
+```javascript
+async function fetchReviewData(userId) {
+  try {
+    const user = await getUserData(userId);
+    const orders = await getOrders(user.id);
+    const products = await getProducts(orders[0].id);
+    const reviews = await getReviews(products[0].id);
+    console.log(reviews);
+  } catch (error) {
+    console.error(error);
+  }
+}
+```
+
+> 我們會在後續章節深入探討 Promise 與 Async/Await。目前只需要理解，回呼函式是它們底層的核心機制。
+
+---
+
+## 搭配回呼函式的高階函式
+
+接收回呼函式的函式本身就是一種高階函式：
+
+```javascript
+function repeat(n, action) {
+  for (let i = 0; i < n; i++) {
+    action(i);
+  }
+}
+
+repeat(3, console.log);
+// 0
+// 1
+// 2
+
+repeat(3, i => {
+  console.log(`Iteration ${i + 1}`);
+});
+// Iteration 1
+// Iteration 2
+// Iteration 3
+```
+
+---
+
+## 陣列方法中的回呼函式
+
+### `forEach`
+
+```javascript
+const fruits = ["apple", "banana", "cherry"];
+
+fruits.forEach(function(fruit, index) {
+  console.log(`${index}: ${fruit}`);
+});
+```
+
+### `map`
+
+```javascript
+const users = [
+  { firstName: "Alice", lastName: "Smith" },
+  { firstName: "Bob", lastName: "Jones" }
+];
+
+const fullNames = users.map(function(user) {
+  return `${user.firstName} ${user.lastName}`;
+});
+
+console.log(fullNames); // ["Alice Smith", "Bob Jones"]
+```
+
+### 自訂 `filter`
+
+```javascript
+function myFilter(array, callback) {
+  const results = [];
+  for (let i = 0; i < array.length; i++) {
+    if (callback(array[i], i, array)) {
+      results.push(array[i]);
+    }
+  }
+  return results;
+}
+
+const numbers = [1, 2, 3, 4, 5, 6];
+const evens = myFilter(numbers, num => num % 2 === 0);
+console.log(evens); // [2, 4, 6]
+```
+
+---
+
+## 回呼函式中的 `this` 語境
+
+在回呼函式內部使用 `this` 時要格外小心：
+
+```javascript
+const user = {
+  name: "Alice",
+  friends: ["Bob", "Charlie"],
+  showFriends: function() {
+    this.friends.forEach(function(friend) {
+      console.log(`${this.name} is friends with ${friend}`);
+      // ❌ this.name 是 undefined！
+    });
+  }
+};
+
+// 修正 1：使用箭頭函式（繼承外層的 this）
+showFriends: function() {
+  this.friends.forEach(friend => {
+    console.log(`${this.name} is friends with ${friend}`);
+  });
+}
+
+// 修正 2：先將 this 存到變數中
+showFriends: function() {
+  const self = this;
+  this.friends.forEach(function(friend) {
+    console.log(`${self.name} is friends with ${friend}`);
+  });
+}
+
+// 修正 3：使用 bind()
+showFriends: function() {
+  this.friends.forEach(function(friend) {
+    console.log(`${this.name} is friends with ${friend}`);
+  }.bind(this));
+}
+```
+
+---
+
+## 撰寫基於回呼的函式
+
+### 基礎非同步函式
+
+```javascript
+function delay(ms, callback) {
+  setTimeout(() => {
+    callback();
+  }, ms);
+}
+
+delay(1000, () => {
+  console.log("1 second passed");
+});
+```
+
+### 加入錯誤處理
+
+```javascript
+function readJsonFile(filePath, callback) {
+  fs.readFile(filePath, "utf8", (error, data) => {
+    if (error) {
+      callback(error);
+      return;
+    }
+
+    try {
+      const json = JSON.parse(data);
+      callback(null, json);
+    } catch (parseError) {
+      callback(parseError);
+    }
+  });
+}
+
+readJsonFile("data.json", (error, data) => {
+  if (error) {
+    console.error("Failed:", error.message);
+    return;
+  }
+  console.log("Data:", data);
+});
+```
+
+---
+
+## 常見錯誤
+
+### 錯誤 1：直接呼叫回呼函式，而不是傳遞它
+
+```javascript
+// ❌ 錯誤 — 會立刻執行函式
+setTimeout(sayHello(), 1000);
+
+// ✅ 正確 — 傳遞函式參考
+setTimeout(sayHello, 1000);
+
+// ✅ 也正確 — 用箭頭函式包起來
+setTimeout(() => sayHello(), 1000);
+```
+
+### 錯誤 2：忘記處理錯誤
+
+```javascript
+// ❌ 缺少錯誤檢查
+fs.readFile("file.txt", (error, data) => {
+  console.log(data); // 可能是 undefined！
+});
+
+// ✅ 永遠先檢查錯誤
+fs.readFile("file.txt", (error, data) => {
+  if (error) {
+    console.error(error);
+    return;
+  }
+  console.log(data);
+});
+```
+
+### 錯誤 3：回呼行為不一致（有時同步、有時非同步）
+
+```javascript
+// ❌ 令人困惑 — 看起來是非同步，但有時卻是同步執行
+function maybeAsync(callback) {
+  if (cache.hasData) {
+    callback(cache.data); // 同步執行！
+  } else {
+    fetchData(callback);  // 非同步執行
+  }
+}
+
+// ✅ 永遠保持非同步（使用 setTimeout 或 process.nextTick）
+function alwaysAsync(callback) {
+  if (cache.hasData) {
+    setTimeout(() => callback(null, cache.data), 0);
+  } else {
+    fetchData(callback);
+  }
+}
+```
+
+### 錯誤 4：回呼函式被重複呼叫多次
+
+```javascript
+// ❌ 回呼函式被呼叫了兩次！
+function process(data, callback) {
+  if (data.valid) {
+    callback(null, data);
+  }
+  callback(new Error("Invalid")); // 永遠都會執行到這行！
+}
+
+// ✅ 呼叫完回呼函式後立刻 return
+function process(data, callback) {
+  if (data.valid) {
+    return callback(null, data);
+  }
+  callback(new Error("Invalid"));
+}
+```
+
+---
+
+## 實作練習
+
+### 練習 1：自訂 `forEach`
+
+實作一個接受回呼函式的 `forEach`。
+
+```javascript
+function myForEach(array, callback) {
+  // 在這裡寫下你的程式碼
+}
+
+myForEach([1, 2, 3], (item, index) => {
+  console.log(`${index}: ${item}`);
+});
+```
+
+### 練習 2：循序執行非同步任務（Sequential Async）
+
+撰寫一個函式，使用回呼函式依序執行一組非同步操作。
+
+```javascript
+function runSequential(tasks, finalCallback) {
+  // tasks 是一個包含多個函式的陣列，每個函式都接收一個 callback
+}
+
+const tasks = [
+  cb => setTimeout(() => { console.log("Task 1"); cb(); }, 100),
+  cb => setTimeout(() => { console.log("Task 2"); cb(); }, 50),
+  cb => setTimeout(() => { console.log("Task 3"); cb(); }, 200)
+];
+
+runSequential(tasks, () => console.log("All done!"));
+```
+
+### 練習 3：搭配回呼的重試機制（Retry）
+
+建立一個函式，能在失敗時最多重試某個非同步操作 N 次。
+
+```javascript
+function retry(fn, maxRetries, callback) {
+  // fn 是一個接收 (error, result) 回呼的函式
+}
+```
+
+### 練習 4：並行執行非同步任務（Parallel Async）
+
+撰寫一個函式，同時執行多個非同步操作並收集所有結果。
+
+```javascript
+function runParallel(tasks, finalCallback) {
+  // 同時執行所有任務
+  // 全部完成後呼叫 finalCallback(error, results)
+}
+```
+
+### 練習 5：逾時包裝器（Timeout Wrapper）
+
+為基於回呼的函式加上逾時（Timeout）限制。
+
+```javascript
+function withTimeout(fn, ms) {
+  // 回傳一個新函式：如果 fn 沒有在 ms 毫秒內呼叫回呼，則回報失敗
+}
+```
+
+---
+
+## 重點整理
+
+- **回呼函式（Callback）**是指作為參數傳遞給另一個函式的函式
+- **同步回呼**會立刻執行（例如陣列方法）
+- **非同步回呼**會在稍後執行（例如計時器、事件、I/O）
+- 遵循**錯誤優先模式（Error-First Pattern）**：`callback(error, result)`
+- **回呼地獄（Callback Hell）**發生在多層嵌套的非同步操作中
+- 解決方案：具名函式、Promise 或 async/await
+- 在回呼函式內部要特別留意 **`this`** 的指向
+- 使用結果前務必先**檢查錯誤**
+- 確保回呼函式**只被呼叫一次**，並維持**一致的非同步行為**
+
+---
+
+## 下一步
+
+掌握回呼函式後，自然會銜接到：
+- **Promise** — 更乾淨的非同步處理方式
+- **Async/Await** — 寫起來像同步程式碼的非同步語法
+- **Event Loop（事件迴圈）** — JavaScript 底層如何處理非同步操作
+
+祝寫 Code 愉快！🚀

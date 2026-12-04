@@ -1,0 +1,162 @@
+# 非同步架構與事件迴圈（Event-Driven & Non-Blocking I/O）
+
+## 概述
+
+在傳統的「一請求一執行緒（Thread-per-Request）」後端模型中，高並發會帶來龐大的記憶體消耗與執行緒切換（Context Switching）成本。為了突破這個瓶頸（如經典的 C10K 問題），現代高效能系統——包含 **Nginx、Redis、Node.js、Python `asyncio`**——廣泛採用了**單執行緒、事件驅動、非阻塞 I/O（Event-Driven, Non-Blocking I/O）**架構，其核心調度引擎就是**事件迴圈（Event Loop）**。
+
+理解這套底層模型，是掌握後端高並發設計與系統效能調校的基礎。
+
+---
+
+## 同步阻塞（Blocking）vs. 非同步非阻塞（Non-Blocking）
+
+### 同步阻塞模型（Synchronous / Blocking）
+程式碼逐行執行，當遇到耗時的 I/O 操作（如資料庫查詢、網路請求、磁碟讀取）時，**整個執行緒會被卡住（Blocked）**，CPU 只能閒置等待結果回傳。
+
+```text
+[執行緒] ──▶ 發起 DB 查詢 ──▶ (空等 50ms，無法處理其他請求) ──▶ 收到結果 ──▶ 繼續執行
+```
+
+### 非同步非阻塞模型（Asynchronous / Non-Blocking）
+發起 I/O 請求後，主執行緒**不會原地等待**，而是向底層註冊一個「完成後的通知（Callback / Continuation）」，接著立刻釋放控制權去處理下一個請求。等 I/O 完成時，再由事件迴圈排程回來繼續執行。
+
+```text
+[主執行緒] ──▶ 發起 DB 查詢 (交給 OS) ──▶ 立刻處理請求 B ──▶ 處理請求 C
+                                                                │
+[OS / I/O] ────────────────── (50ms 後資料備妥，推入佇列) ──────┘
+                                                                ▼
+[主執行緒] ◀────────────────── 從佇列取出，執行請求 A 的後續邏輯 ┘
+```
+
+---
+
+## 為什麼採用「單執行緒 + 事件迴圈」？
+
+1. **避免鎖競爭與死鎖（No Lock Contention / Deadlocks）**：在單執行緒下，記憶體中的共享資料結構（例如 Redis 的 Hash Table）同一時間只會被一條執行緒存取，大幅降低多執行緒同步（Mutex / Lock）的複雜度與效能損耗。
+2. **極低的 Context Switching 成本**：不需要作業系統在數千個執行緒之間頻繁切換暫存器與堆疊。
+3. **高 I/O 吞吐量**：後端服務大多屬於 **I/O 密集型（I/O-bound）**，絕大部分時間都在等網路與資料庫，單執行緒透過非阻塞機制就能輕鬆同時維持數萬條連線。
+
+> **關鍵觀念**：所謂的「單執行緒」是指**執行業務邏輯的主執行緒（Main Thread）只有一條**；但底層的作業系統核心（透過 `epoll` / `kqueue` / `IOCP` 等 I/O 多工機制）或 Runtime 內部的執行緒池（Thread Pool），依然會在背景平行處理網路封包與檔案 I/O。
+
+---
+
+## 事件驅動 Runtime 的五大核心組件
+
+```text
+┌─────────────────────────────────────────────┐
+│             主執行緒 (Main Thread)           │
+│   ┌──────────────┐      ┌───────────────┐   │
+│   │  Call Stack  │      │ Heap (Memory) │   │
+│   │ (同步執行堆疊)│      │ (物件與狀態)   │   │
+│   └──────────────┘      └───────────────┘   │
+└─────────────────────────────────────────────┘
+                       ▲
+                       │ 1. 檢查堆疊是否為空
+                 ┌─────┴─────┐
+                 │ Event Loop│ ◀── 持續輪詢調度
+                 └─────┬─────┘
+                       │ 2. 依優先級取出任務
+        ┌──────────────┼──────────────┐
+        ▼              ▼              ▼
+┌──────────────┐┌──────────────┐┌───────────────────┐
+│ High-Priority││  Task Queue  ││ OS / I/O Subsystem│
+│    Queue     ││  (Macrotask) ││ (epoll / kqueue / │
+│  (Microtask) ││ I/O 完成事件  ││  Background Pool) │
+│ 高優先級續作  ││ Timer 到期事件││ 實際執行非阻塞 I/O │
+└──────────────┘└──────────────┘└───────────────────┘
+```
+
+1. **呼叫堆疊（Call Stack）**：後進先出（LIFO）結構，追蹤目前正在同步執行的函式呼叫鏈。
+2. **底層 I/O 子系統（OS / Runtime I/O）**：負責在主執行緒之外執行實際的網路、計時器或磁碟操作，完成後將事件推入佇列。
+3. **任務佇列（Task Queue / Macrotask Queue）**：先進先出（FIFO），存放已完成的 I/O 回呼、計時器到期事件等一般非同步任務。
+4. **高優先級佇列（Microtask Queue）**：先進先出（FIFO），存放需要在目前任務結束後、下一個 I/O 事件之前「立刻接續執行」的輕量級任務。
+5. **事件迴圈（Event Loop）**：核心調度器，不斷重複檢查並搬運任務到 Call Stack 執行。
+
+### 事件驅動 Runtime 的五大核心組件是跑在os還是application端
+
+
+核心結論：絕大部分跑在 Application 端（User Space，使用者空間），只有底層 I/O 多工與硬體中斷/就緒通知交給 OS Kernel（核心空間） 完成。
+
+以事件驅動 Runtime（如 Node.js、Python asyncio、Tokio / libuv 等）的五大組件來看，它們在 User Space 與 Kernel Space 的分布如下：
+
+1. 跑在 Application 端（User Space）的組件
+這幾塊屬於 Runtime 自身維護的記憶體結構與排程邏輯，不需要每次操作都進 Kernel：
+
+Call Stack（呼叫堆疊）與 Heap（堆積）： 完全在 Application 行程（Process）的 User Space 記憶體內。函式呼叫幀（Stack Frame）、區域變數與物件配置都在這裡完成，速度最快。
+
+Event Loop（事件迴圈調度器）： 跑在 Application 執行緒上的主迴圈。它負責檢查堆疊是否為空、決定下一個要抓哪個佇列的任務來執行，並管理迴圈的各個階段（Phase）。
+
+高優先級佇列（Microtask / Continuation 佇列）： 純粹由 Application / Runtime 在 User Space 維護的任務佇列（例如 Promise 續接、協程喚醒排程），與 OS 無關，完全由 Runtime 自己排程消化。
+
+一般 / 回呼佇列（Macrotask / Ready 佇列）： 也是 Application 端維護的記憶體佇列，用來存放等待被主執行緒執行的回呼或任務。
+
+2. 跨越 User Space 與 Kernel Space 的組件
+I/O 多工器（I/O Multiplexer）與背景 Worker Pool：
+
+Application 端包裝層： Runtime 會建立並持有檔案描述符（fd）或事件註冊表，透過系統呼叫（System Call）把感興趣的事件（如 socket 可讀、計時器到期）註冊到 OS。
+
+OS Kernel 底層： 實際監聽網路 socket 狀態、接收網卡硬體中斷（Interrupt）、維護等待佇列，並在事件就緒時回報給 Application 的，是 OS 核心（Linux 的 epoll、macOS/BSD 的 kqueue、Windows 的 IOCP）。
+
+阻塞型 / CPU 任務 Worker Pool： 若遇到無法走 non-blocking socket 的阻塞式系統呼叫（如某些檔案系統操作、DNS 解析或繁重運算），Runtime 通常會在 Application 端的背景執行緒池（Thread Pool） 中派工，完成後再把結果塞回佇列通知主執行緒。
+
+3. 為什麼這樣切分？（系統設計視角）
+避免頻繁 Context Switch 與 System Call 開銷： 佇列排程、任務分派都在 User Space 完成，只有在「真的需要等外部 I/O 事件」或「主動讓出執行權」時才透過系統呼叫與 OS 互動。
+
+單一主執行緒維持狀態一致性： Application 主執行緒依序從佇列取出任務放進 Call Stack 執行，避免了多執行緒同時讀寫共用狀態所需的 Lock 競爭與 Race Condition。
+---
+
+## 調度規則與優先順序
+
+Event Loop 的標準執行循環如下：
+
+1. **清空同步程式碼**：執行目前 Call Stack 中的所有同步指令。
+2. **清空高優先級佇列（Microtasks）**：只要高優先級佇列還有任務，就**全部執行完畢**（包含執行過程中新產生的同級任務）。
+3. **取出單一一般任務（Macrotask）**：從 Task Queue 取出**最舊的一個**任務推入 Call Stack 執行。
+4. **回到步驟 2**：每執行完一個一般任務，就再次檢查並清空高優先級佇列，如此反覆。
+
+> **核心規則**：高優先級佇列永遠優先於一般 I/O 與計時器任務；且「延遲設為 0」的計時器並不會立刻執行，它仍必須進入 Task Queue，等待目前 Call Stack 與所有高優先級任務清空後才會輪到它。
+
+---
+
+## 致命弱點：阻塞事件迴圈（Blocking the Event Loop）
+
+單執行緒模型最大的弱點在於 **CPU 密集型任務（CPU-bound）**——例如影像處理、大型資料加密、複雜的同步運算或無窮迴圈。
+
+只要有一個請求佔住主執行緒做 3 秒鐘的純 CPU 運算，**整台伺服器在這 3 秒內會完全失去回應**，所有排隊中的健康檢查、網路 I/O 回呼都會被卡死（Head-of-Line Blocking）。
+
+### 解決方案
+1. **任務切塊與讓出控制權（Chunking & Yielding）**：將龐大的運算拆成小批次，每算完一小批就主動將剩餘工作排回 Task Queue，讓 Event Loop 有機會穿插處理其他 I/O 請求。
+2. **背景工作執行緒池（Worker Threads / Thread Pool）**：將 CPU 密集型運算卸載（Offload）到獨立的工作執行緒或子程序（Process）中平行處理，算完再將結果送回主執行緒。
+3. **架構層拆分（Microservices / Message Queue）**：在後端系統設計中，直接將耗時的計算任務丟進 Message Queue（如 Kafka / RabbitMQ），交由獨立的 Worker 叢集非同步消化。
+
+---
+
+## 常見並發陷阱（Concurrency Pitfalls）
+
+### 1. 佇列飢餓（Queue Starvation）
+如果高優先級佇列（Microtask）不斷遞迴產生新的高優先級任務，Event Loop 會永遠停留在「步驟 2」，導致 Task Queue 中的網路 I/O 與計時器永遠得不到執行機會（Starvation）。
+
+### 2. 非同步下的競爭條件（Race Conditions）
+很多人誤以為「單執行緒就沒有 Race Condition」，這是**錯誤的**。
+只要一個「讀取 $\rightarrow$ 修改 $\rightarrow$ 寫回（Read-Modify-Write）」的操作跨越了非同步邊界（例如先讀出共享變數，等待一次 DB I/O 後再寫回），在等待期間其他請求可能已經修改了該變數，導致資料覆蓋遺失（Lost Update）。
+
+**解法**：確保狀態更新具備原子性（Atomic），或透過資料庫交易鎖（Transaction / Optimistic Lock）、分散式鎖來保護臨界區間。
+
+---
+
+## 面試高頻追問（Google / 後端系統設計視角）
+
+* **Q1：什麼場景該用「Event Loop 非同步模型」，什麼場景該用「多執行緒模型」？**
+  * **I/O-bound（高併發連線、API Gateway、代理伺服器、即時通訊）**：選 Event Loop，省記憶體且吞吐量極高。
+  * **CPU-bound（影片轉檔、機器學習推論、大量數值計算）**：選多執行緒 / 多程序，才能真正利用多核心 CPU 平行運算。
+* **Q2：單執行緒 Event Loop 如何利用多核心伺服器？**
+  * 在伺服器上啟動多個獨立的 Process（數量通常對應 CPU 核心數，例如 Nginx 的 Worker Processes），前方再由作業系統核心（`SO_REUSEPORT`）或 Load Balancer 將連線分發到各個獨立的 Event Loop 中。
+
+---
+
+## 重點整理
+
+* **Event-Driven Non-Blocking I/O** 透過單一主執行緒搭配底層 OS 多工機制，以極低開銷支撐高並發 I/O。
+* **Call Stack** 處理同步流程，**Event Loop** 負責在堆疊清空時，依序從高優先級佇列與一般任務佇列取出工作。
+* **永遠不要在 Event Loop 主執行緒執行耗時的同步 CPU 運算**，應透過切塊、Worker Pool 或 Message Queue 卸載。
+* 即使在單執行緒架構下，跨非同步邊界的共享狀態依然會發生 **Race Condition**，且不當的任務排程會引發 **Starvation**。

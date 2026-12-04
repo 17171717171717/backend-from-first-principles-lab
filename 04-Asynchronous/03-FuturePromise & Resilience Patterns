@@ -1,0 +1,176 @@
+2-非同步狀態機與後端容錯設計（Future/Promise & Resilience Patterns）
+
+## 概述
+
+在現代後端開發中（無論是 C++ `std::future`、Java `CompletableFuture`、Python `asyncio.Future` 或 Go 的 Channel/Context），**Future / Promise** 是用來抽象「未來才會完成的非同步結果」的核心容器。本篇重點在於理解其狀態機特性，以及生產環境與系統設計面試中最常考的**容錯（Resilience）與流量控制模式**。
+
+---
+
+## 1. Future / Promise 狀態機
+
+一個非同步任務容器只會有三種狀態：
+
+```
+Pending (進行中) ──▶ Fulfilled (成功，附帶回傳值)
+       │
+       └───────────▶ Rejected (失敗，附帶錯誤原因)
+```
+
+* **狀態不可變（Immutability）**：一旦狀態從 `Pending` 轉變為 `Fulfilled` 或 `Rejected`（稱為 Settled），結果就會被永久鎖定，後續任何重複的成功或失敗通知都會被忽略。這保證了並發環境下狀態的一致性。
+
+---
+
+## 2. 生產環境必備的四大容錯與流控模式（Python 實戰）
+
+在分散式後端系統中，網路延遲、下游服務掛掉是常態。直接發起無保護的非同步請求會導致雪崩效應（Cascading Failure）。
+
+### 模式一：並發上限控制（Concurrency Limiting / Bulkhead）
+一次對資料庫或外部 API 發出 10,000 個並發請求，會瞬間耗盡連線池（Connection Pool）或打垮下游。
+* **做法**：透過信號量（`asyncio.Semaphore`）限制同一時間「正在飛行（In-flight）」的請求上限。
+
+```python
+import asyncio
+
+async def fetch_with_limit(sem: asyncio.Semaphore, url: str) -> str:
+    async with sem:  # 超過上限時會在此非同步排隊等待
+        await asyncio.sleep(0.5)  # 模擬網路 I/O
+        return f"Data from {url}"
+
+async def main():
+    sem = asyncio.Semaphore(5)  # 最多同時 5 個並發請求
+    urls = [f"https://api.example.com/item/{i}" for i in range(20)]
+    results = await asyncio.gather(*(fetch_with_limit(sem, url) for url in urls))
+    print(f"完成 {len(results)} 筆請求")
+```
+
+### 模式二：逾時控制（Timeout）
+任何跨網路的 I/O 呼叫都**必須設定 Timeout**，避免資源被永遠掛起（Hanging）。
+
+```python
+import asyncio
+
+async def slow_db_query():
+    await asyncio.sleep(5)
+    return "Query Result"
+
+async def fetch_with_timeout():
+    try:
+        # 超過 1.5 秒自動取消任務並拋出 TimeoutError
+        return await asyncio.wait_for(slow_db_query(), timeout=1.5)
+    except asyncio.TimeoutError:
+        print("請求逾時，中止等待！")
+        return None
+```
+
+### 模式三：指數退避重試（Retry with Exponential Backoff + Jitter）
+面對短暫的網路抖動（Transient Failures），立刻重試只會加重故障服務的負擔。
+* **公式**：
+  $$\text{Wait Time} = \text{Base Delay} \times 2^{\text{attempt} - 1} + \text{Random Jitter}$$
+* **Google 面試加分點（Jitter）**：加上隨機抖動可避免成千上萬台失敗的客戶端在同一毫秒同時重試，引發**驚群效應（Thundering Herd）**。
+
+```python
+import asyncio
+import random
+
+async def retry_with_backoff(coro_fn, max_retries: int = 3, base_delay: float = 0.5):
+    for attempt in range(1, max_retries + 1):
+        try:
+            return await coro_fn()
+        except Exception as e:
+            if attempt == max_retries:
+                raise e
+            # 指數退避 + 隨機抖動 (0 ~ 0.2 秒)
+            wait_time = base_delay * (2 ** (attempt - 1)) + random.uniform(0, 0.2)
+            print(f"第 {attempt} 次失敗 ({e})，{wait_time:.2f} 秒後重試...")
+            await asyncio.sleep(wait_time)
+```
+
+### 模式四：斷路器模式（Circuit Breaker）
+當下游服務已經徹底故障時，斷路器透過狀態機實現「快速失敗（Fail Fast）」：
+
+```
+   [正常流量]           連續失敗達門檻            [直接拒絕請求，不打下游]
+    CLOSED ──────────────────────────────────────▶ OPEN
+       ▲                                            │
+       │ 探測成功                                    │ 冷卻時間到 (Reset Timeout)
+       │                                            ▼
+       └────────────────── HALF_OPEN ◀──────────────┘
+                        (放行少量探測請求)
+                        若探測失敗 ──▶ 退回 OPEN
+```
+
+```python
+import time
+
+class CircuitBreaker:
+    def __init__(self, failure_threshold: int = 3, reset_timeout: float = 10.0):
+        self.failure_threshold = failure_threshold
+        self.reset_timeout = reset_timeout
+        self.failures = 0
+        self.state = "CLOSED"
+        self.next_attempt_time = 0.0
+
+    async def call(self, coro_fn, *args, **kwargs):
+        if self.state == "OPEN":
+            if time.monotonic() < self.next_attempt_time:
+                raise RuntimeError("Circuit Breaker is OPEN: 快速失敗")
+            self.state = "HALF_OPEN"
+
+        try:
+            result = await coro_fn(*args, **kwargs)
+            self.failures = 0
+            self.state = "CLOSED"
+            return result
+        except Exception as e:
+            self.failures += 1
+            if self.failures >= self.failure_threshold:
+                self.state = "OPEN"
+                self.next_attempt_time = time.monotonic() + self.reset_timeout
+            raise e
+```
+
+---
+
+## 3. 非同步結果快取與請求合併（Request Coalescing / Singleflight）
+
+當多個請求在同一瞬間查詢同一筆高昂的資料時，快取「正在執行中的 `Task`（Future）本身」，讓並發請求共用同一次底層查詢（防範**快取擊穿 Cache Breakdown**）。
+
+```python
+import asyncio
+
+class SingleflightCache:
+    def __init__(self):
+        self._in_flight: dict[str, asyncio.Task] = {}
+
+    async def get_or_fetch(self, key: str, fetch_coro_fn):
+        if key in self._in_flight:
+            # 直接共用正在飛行中的 Task，不重複打 DB
+            return await self._in_flight[key]
+
+        task = asyncio.create_task(fetch_coro_fn())
+        self._in_flight[key] = task
+
+        try:
+            return await task
+        finally:
+            # 無論成功或失敗，完成後移除 in-flight 紀錄（失敗絕不留著污染後續請求）
+            self._in_flight.pop(key, None)
+```
+
+---
+
+## 4. 常見反模式與生產事故陷阱（Anti-Patterns）
+
+| 反模式 | 問題本質 | 正確做法 |
+| :--- | :--- | :--- |
+| **孤兒任務（Floating / Fire-and-Forget Tasks）** | `asyncio.create_task()` 後不保存參考也不處理異常，可能導致異常被吞掉或任務中途被 GC 回收。 | 保存 Task 參考並掛載 `add_done_callback` 記錄異常，或使用 `asyncio.TaskGroup`。 |
+| **迴圈內無控管並發** | 直接對一萬筆資料 `gather` 瞬間打爆下游。 | 搭配 `asyncio.Semaphore` 限制最大並發數。 |
+| **在 Event Loop 裡呼叫阻塞 I/O** | 在 `async def` 裡直接用同步的 `requests.get()` 或 `time.sleep()`，會卡死整條主執行緒。 | 改用非同步套件（如 `httpx`、`asyncpg`），或用 `asyncio.to_thread()` 丟到背景執行緒池。 |
+
+---
+
+## 重點整理
+
+* Future/Promise 一旦結算（Settled）即不可變。
+* 後端對外呼叫的標準防禦組合：**Timeout + Exponential Backoff (with Jitter) + Circuit Breaker + Concurrency Limit**。
+* 快取「進行中的非同步任務」能有效消除重複的下游負載（Request Coalescing），但失敗時必須清除快取。

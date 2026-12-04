@@ -1,0 +1,113 @@
+5-非同步介面轉接模式（Adapting Legacy Callbacks & Events）
+
+## 概述
+
+在真實的後端工程環境中，我們經常需要整合舊有的函式庫、底層 OS 介面或基於事件驅動（Event-driven）的通訊元件。將傳統的**回呼模式（Callback-based）**、**阻塞式函式**或**事件監聽模式（Event-based）**統一封裝為現代的 `async/await`（Future）介面，本質上是物件導向設計模式中**轉接器模式（Adapter Pattern）**在非同步架構上的具體實踐。
+
+---
+
+## 1. 為什麼需要統一非同步介面？
+
+1. **消除回呼地獄（Callback Hell）**：將多層嵌套的回呼拉平為線性的 `async/await` 程式碼。
+2. **統一錯誤處理通道**：所有同步與非同步異常都能匯流到標準的 `try / except` 區塊。
+3. **支援高階並發編排**：只有統一成 Future / Coroutine 介面後，才能套用 `gather`、`wait_for`（Timeout）、`Semaphore` 等標準並發控制工具。
+
+---
+
+## 2. 四種常見的底層轉接場景（Python 實戰）
+
+### 場景一：傳統 Callback 轉接為 Future
+當底層 SDK 只提供 `(error, result)` 的回呼介面時，可用 `loop.create_future()` 進行橋接：
+
+```python
+import asyncio
+
+def legacy_callback_api(query: str, on_done):
+    # 模擬底層在背景執行完後呼叫 on_done(error, result)
+    on_done(None, f"Result for {query}")
+
+async def query_async(query: str) -> str:
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def _callback(error, result):
+        if future.done():
+            return  # 避免重複設定狀態
+        if error:
+            # 若回呼來自其他執行緒，務必使用 call_soon_threadsafe
+            loop.call_soon_threadsafe(future.set_exception, error)
+        else:
+            loop.call_soon_threadsafe(future.set_result, result)
+
+    legacy_callback_api(query, _callback)
+    return await future
+```
+
+### 場景二：舊式同步阻塞函式轉接（Offload to Thread Pool）
+在 Python 後端整合舊有的同步套件（如傳統 DB Driver、檔案壓縮、舊版 SDK）時，直接呼叫會阻塞 Event Loop，應使用 `asyncio.to_thread()`（Python 3.9+）轉接至背景執行緒池：
+
+```python
+import asyncio
+import time
+
+def legacy_blocking_io(file_path: str) -> str:
+    time.sleep(1)  # 模擬阻塞磁碟讀取
+    return f"Content of {file_path}"
+
+async def read_file_async(file_path: str) -> str:
+    # 將阻塞函式丟到背景 ThreadPool 執行，主執行緒 Event Loop 不會被卡住
+    return await asyncio.to_thread(legacy_blocking_io, file_path)
+```
+
+### 場景三：事件串流聚合轉接（Stream / Subprocess to Future）
+檔案串流、TCP Socket 或子行程（Subprocess）會持續發射資料塊（Chunks），轉接層負責累積資料並檢查退出狀態：
+
+```python
+import asyncio
+
+async def run_command_async(cmd: str) -> str:
+    process = await asyncio.create_subprocess_shell(
+        cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE
+    )
+    # 等待所有資料串流結束並收集完整輸出
+    stdout, stderr = await process.communicate()
+
+    if process.returncode != 0:
+        raise RuntimeError(f"指令失敗 (code {process.returncode}): {stderr.decode()}")
+    return stdout.decode()
+```
+
+### 場景四：輪詢條件轉接（Polling with Timeout）
+當外部系統不支援 Webhook，只能定期檢查狀態（例如等待背景 Job 完成）時，**務必搭配 Timeout 防止無限輪詢**：
+
+```python
+import asyncio
+
+async def wait_for_condition(check_fn, interval: float = 0.2, timeout: float = 5.0):
+    async def _poll():
+        while not check_fn():
+            await asyncio.sleep(interval)
+
+    # 超過 timeout 秒自動取消 _poll() 並拋出 TimeoutError
+    await asyncio.wait_for(_poll(), timeout=timeout)
+```
+
+---
+
+## 3. 轉接設計的三大陷阱
+
+1. **漏接錯誤導致「永遠 Pending」（Memory Leak）**：
+   * 如果轉接層只處理了成功回呼，卻忘了在失敗時呼叫 `future.set_exception(error)`，該 `await` 會永遠掛起並引發記憶體洩漏。
+2. **跨執行緒直接操作 Future**：
+   * 若底層 Callback 是在另一條背景執行緒觸發的，**絕不能**直接呼叫 `future.set_result()`，必須透過 `loop.call_soon_threadsafe()` 安全地交回 Event Loop 執行緒。
+3. **忘記清理底層資源（Resource Cleanup）**：
+   * 在事件監聽或輪詢轉接中，當發生 Timeout 或任務被取消（`asyncio.CancelledError`）時，務必在 `finally` 區塊中移除監聽器或關閉連線。
+
+---
+
+## 重點整理
+
+* 將舊式 Callback、阻塞 I/O 或 Event API 轉接為現代 `async/await`，是 **Adapter Pattern** 的經典應用。
+* 任何轉接器都必須保證：**無論成功、失敗或逾時，Future 容器最終都一定會進入 Settled 狀態（不能永遠 Pending）**，且必須妥善清理底層資源。

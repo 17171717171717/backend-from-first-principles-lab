@@ -1,0 +1,128 @@
+4-非同步任務編排與並行聚合（Async Orchestration & Pipelines）
+
+## 概述
+
+在微服務與後端 API 開發中，單一請求往往需要呼叫多個下游服務（例如：先查使用者 $\rightarrow$ 再查訂單 $\rightarrow$ 同時查商品與庫存）。如何決定任務要**循序執行（Sequential）**還是**並行執行（Parallel）**、如何設計錯誤傳播與降級策略，直接決定了系統的延遲（Latency）與可用性（Availability）。
+
+---
+
+## 1. 循序管線（Sequential Pipeline）vs. 並行扇出（Fan-out / Fan-in）
+
+### 循序執行（Sequential / Waterfall）
+當步驟 B **強依賴** 步驟 A 的輸出時，必須採用循序管線。總延遲為各步驟總和：$T_{\text{total}} = T_1 + T_2 + \dots + T_n$。
+
+```python
+import asyncio
+
+async def get_user_checkout_sequential(user_id: int):
+    # 必須先拿到 user 才能查 orders，拿到 orders 才能查 products
+    user = await fetch_user(user_id)              # 100ms
+    orders = await fetch_orders(user["id"])       # 150ms
+    products = await fetch_products(orders[0])    # 120ms
+    return {"user": user, "products": products}   # 總耗時 ~370ms
+```
+
+### 並行執行（Parallel / Fan-out & Fan-in）
+當多個任務**彼此無資料依賴**時，應同時發出請求並等待彙整。總延遲趨近於最慢的那個任務：$T_{\text{total}} \approx \max(T_1, T_2, \dots, T_n)$。
+
+```python
+async def get_dashboard_parallel(user_id: int):
+    # 三個服務無相依性，同時發起請求
+    profile, orders, recommendations = await asyncio.gather(
+        fetch_profile(user_id),          # 100ms
+        fetch_orders(user_id),           # 150ms
+        fetch_recommendations(user_id),  # 120ms
+    )
+    # 總耗時 ~150ms（取決於最慢的 fetch_orders）
+    return {"profile": profile, "orders": orders, "recs": recommendations}
+```
+
+---
+
+## 2. 四大並行聚合語意（Python 實戰）
+
+不同的業務場景需要不同的「多任務彙整策略」：
+
+| 聚合模式 | 行為定義 | Python `asyncio` 對應實作 | 適用後端場景 |
+| :--- | :--- | :--- | :--- |
+| **`All`（全成功 / Fail-Fast）** | 全部成功才回傳；**任一失敗立刻整體失敗**。 | `asyncio.gather(*tasks)` 或 `asyncio.TaskGroup()` | 強依賴多個微服務資料，缺一不可。 |
+| **`AllSettled`（全結算 / 部分容錯）** | 等待**所有任務結束**，回傳各自的結果或異常。 | `asyncio.gather(*tasks, return_exceptions=True)` | 批次寄信、儀表板多區塊載入（允許部分失敗）。 |
+| **`Race`（競速 / 最先結算）** | **第一個完成（不論成功失敗）**就立刻回傳。 | `asyncio.wait(tasks, return_when=FIRST_COMPLETED)` | 實作 Timeout 或競速取消。 |
+| **`Any`（任一成功）** | 回傳**第一個成功**的結果；全失敗才報錯。 | 迴圈搭配 `asyncio.as_completed(tasks)` | **多副本冗餘查詢（Hedged Requests）**，壓低長尾延遲。 |
+
+### Python 範例：`AllSettled`（部分容錯）
+
+```python
+async def fetch_all_settled(user_ids: list[int]):
+    # return_exceptions=True 讓異常當成一般回傳值收集，不會中斷其他任務
+    results = await asyncio.gather(
+        *(fetch_user(uid) for uid in user_ids),
+        return_exceptions=True
+    )
+
+    successes = [r for r in results if not isinstance(r, Exception)]
+    failures = [r for r in results if isinstance(r, Exception)]
+    return successes, failures
+```
+
+### Python 範例：`Any`（Hedged Requests — 多副本取最快成功）
+
+```python
+async def fetch_first_success(coros):
+    tasks = [asyncio.create_task(c) for c in coros]
+    errors = []
+
+    try:
+        for finished in asyncio.as_completed(tasks):
+            try:
+                result = await finished
+                return result  # 拿到第一個成功結果立刻回傳
+            except Exception as e:
+                errors.append(e)
+        raise RuntimeError(f"所有副本皆失敗: {errors}")
+    finally:
+        # 取消尚未完成的其餘冗餘請求，節省資源
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+```
+
+---
+
+## 3. 錯誤傳播與優雅降級（Graceful Degradation）
+
+在分散式系統中，非核心依賴（如「個人化推薦」）失敗不應導致整個頁面報錯。應在局部攔截異常並回傳**安全預設值（Fallback）**：
+
+```python
+async def with_fallback(coro, default_value):
+    try:
+        return await coro
+    except Exception as e:
+        print(f"非核心服務降級 ({e})，改用預設值")
+        return default_value
+
+async def get_homepage(user_id: int):
+    # 核心資料若失敗仍會拋錯；推薦服務失敗則優雅降級回傳空清單
+    profile, recs = await asyncio.gather(
+        fetch_profile(user_id),
+        with_fallback(fetch_recommendations(user_id), default_value=[])
+    )
+    return {"profile": profile, "recommendations": recs}
+```
+
+---
+
+## 4. 面試高頻追問（系統設計視角）
+
+* **Q：使用 `asyncio.gather` 並行呼叫 3 個微服務時，結果的順序會因為網路快慢而亂掉嗎？**
+  * 不會。`gather` 保證回傳的結果清單**嚴格對應輸入任務的順序**，與實際網路回應的先後無關。
+* **Q：如果其中一個非核心服務掛了，該用 `All` 還是 `AllSettled`？**
+  * 應使用 `AllSettled`（或如上例用 `with_fallback` 局部攔截錯誤），避免非核心服務的故障透過 Fail-Fast 機制把整個核心頁面拖垮。
+
+---
+
+## 重點整理
+
+* **有依賴走循序（Sequential），無依賴走並行（Parallel）**以壓低總延遲。
+* 依業務容錯需求精準選擇聚合模式：`All`（強依賴）、`AllSettled`（部分容錯）、`Race`（逾時控制）、`Any`（多副本降長尾延遲）。
+* 善用局部錯誤攔截回傳 Fallback 值，實現系統的**優雅降級（Graceful Degradation）**。
