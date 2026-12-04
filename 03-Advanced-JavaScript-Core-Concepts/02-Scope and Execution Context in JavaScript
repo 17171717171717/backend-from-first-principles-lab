@@ -1,0 +1,577 @@
+# JavaScript 中的作用域與執行環境（Scope and Execution Context）
+
+## 概述
+
+要真正理解 JavaScript，你必須掌握兩個核心基礎概念：**作用域（Scope）**（變數在何處可被存取）與**執行環境（Execution Context）**（程式碼如何運作）。這些概念解釋了為什麼變數會有特定的行為、`this` 究竟指向什麼，以及函式如何「記住」它們誕生的環境。本教學將帶你揭開 JavaScript 引擎的內部運作機制。
+
+---
+
+## 什麼是執行環境（Execution Context）？
+
+每當 JavaScript 執行程式碼時，都是在一個 **執行環境（Execution Context）** 中進行的。你可以把它想像成一個容器，裡面裝載了執行某段程式碼所需的所有資訊。
+
+### 執行環境的種類
+
+1. **全域執行環境（Global Execution Context, GEC）** — 當腳本開始執行時建立，整個程式中只會有一個。
+2. **函式執行環境（Function Execution Context, FEC）** — 每當呼叫一個函式時就會建立一個新的。
+3. **Eval 執行環境（Eval Execution Context）** — 當使用 `eval()` 時建立（實務上應避免使用）。
+
+---
+
+## 執行環境的生命週期
+
+每個執行環境都會經歷兩個階段：
+
+### 階段 1：建立階段（Creation / 記憶體配置）
+
+在任何程式碼實際執行之前，JavaScript 會先掃描整個環境並：
+- 建立 `global`（或瀏覽器的 `window`）或 `arguments` 物件
+- 設定 `this` 的指向
+- 為變數與函式配置記憶體空間（即提升 Hoisting）
+
+### 階段 2：執行階段（Execution）
+
+逐行執行程式碼，並將實際的值指派給變數。
+
+---
+
+## 呼叫堆疊（The Call Stack）
+
+JavaScript 是**單執行緒（Single-threaded）**語言——它一次只能做一件事。**呼叫堆疊（Call Stack）**負責追蹤目前正在執行哪一個執行環境。
+
+```javascript
+function first() {
+  console.log("First");
+  second();
+  console.log("First again");
+}
+
+function second() {
+  console.log("Second");
+  third();
+  console.log("Second again");
+}
+
+function third() {
+  console.log("Third");
+}
+
+first();
+```
+
+**呼叫堆疊的運作流程：**
+```
+1. [Global Context]
+2. [first] [Global Context]
+3. [second] [first] [Global Context]
+4. [third] [second] [first] [Global Context]
+5. [second] [first] [Global Context]  ← third 執行完畢
+6. [first] [Global Context]           ← second 執行完畢
+7. [Global Context]                   ← first 執行完畢
+```
+
+**輸出：**
+```
+First
+Second
+Third
+Second again
+First again
+```
+
+> **關鍵洞察**：當一個函式執行完畢時，它的執行環境會從堆疊中被彈出（Popped off），控制權則交還給前一個執行環境。
+
+---
+
+## 什麼是作用域（Scope）？
+
+**作用域（Scope）**決定了變數的可存取性（可見度）。在 JavaScript 中，作用域回答了這個問題：*「我可以在哪些地方使用這個變數？」*
+
+---
+
+## JavaScript 中的作用域類型
+
+### 1. 全域作用域（Global Scope）
+
+在任何函式或區塊之外宣告的變數位於全域作用域中，在程式的任何地方都可以存取。
+
+```javascript
+const globalVar = "我是全域變數";
+
+function showGlobal() {
+  console.log(globalVar); // ✅ 可存取
+}
+
+showGlobal();
+console.log(globalVar);   // ✅ 可存取
+```
+
+> **最佳實踐**：盡量避免使用全域變數。它們可能在程式的任何地方被意外修改，導致難以追蹤的 Bug。
+
+### 2. 函式作用域（Function Scope）
+
+在函式內部使用 `var` 宣告的變數，只能在該函式內部存取。
+
+```javascript
+function myFunction() {
+  var functionScoped = "我在函式裡面";
+  console.log(functionScoped); // ✅ 正常運作
+}
+
+myFunction();
+// console.log(functionScoped); // ❌ 錯誤！Not defined
+```
+
+### 3. 區塊作用域（Block Scope）
+
+在 `{}` 內部使用 `let` 與 `const` 宣告的變數，只能在該區塊內部存取。
+
+```javascript
+if (true) {
+  let blockScoped = "我在區塊裡面";
+  const alsoBlocked = "我也是";
+  var notBlocked = "我是函式作用域";
+  console.log(blockScoped); // ✅ 正常運作
+}
+
+// console.log(blockScoped);    // ❌ 錯誤！
+// console.log(alsoBlocked);    // ❌ 錯誤！
+console.log(notBlocked);       // ✅ 正常運作（var 會無視區塊）
+```
+
+**區塊作用域適用於：** `if`、`for`、`while`、`switch` 以及獨立的 `{}`。
+
+```javascript
+{
+  let secret = 42;
+}
+// console.log(secret); // ❌ 錯誤！
+```
+
+### 作用域比較表
+
+| 關鍵字 | 作用域 | 可重新賦值？ | 可重複宣告？ | 提升（Hoisting） |
+|---------|-------|--------------|----------------|----------|
+| `var` | 函式（Function） | ✅ | ✅ | ✅（初始化為 `undefined`） |
+| `let` | 區塊（Block） | ✅ | ❌（同區塊內） | ✅（未初始化） |
+| `const` | 區塊（Block） | ❌ | ❌（同區塊內） | ✅（未初始化） |
+
+---
+
+## 詞法作用域（Lexical Scope / 靜態作用域）
+
+JavaScript 採用**詞法作用域（Lexical scoping）**，意思是函式的作用域是由**它在程式碼中被撰寫的位置**所決定的，而不是由它被呼叫的位置決定。
+
+```javascript
+const outerVar = "我是外層變數";
+
+function outer() {
+  const innerVar = "我是內層變數";
+
+  function inner() {
+    console.log(outerVar); // ✅ 可存取外層作用域
+    console.log(innerVar); // ✅ 可存取父層作用域
+  }
+
+  inner();
+}
+
+outer();
+```
+
+**作用域鏈（The Scope Chain）**：當尋找一個變數時，JavaScript 會：
+1. 檢查目前的作用域
+2. 若找不到，則往上一層檢查父作用域
+3. 沿著鏈條持續往上尋找，直到全域作用域
+4. 若依然找不到 $\rightarrow$ 拋出 `ReferenceError`
+
+```javascript
+const a = "global";
+
+function first() {
+  const b = "first";
+
+  function second() {
+    const c = "second";
+    console.log(a); // 在全域中找到
+    console.log(b); // 在 first() 中找到
+    console.log(c); // 在 second() 中找到
+  }
+
+  second();
+}
+
+first();
+```
+
+---
+
+## 提升（Hoisting）
+
+提升是指 JavaScript 在「建立階段」將變數與函式的宣告移至其所屬作用域頂端的行為。
+
+### 變數提升
+
+```javascript
+console.log(hoistedVar); // undefined（不會報錯！）
+var hoistedVar = 5;
+
+// JavaScript 實際上會將其視為：
+var hoistedVar;
+console.log(hoistedVar); // undefined
+hoistedVar = 5;
+```
+
+### 函式宣告提升
+
+```javascript
+sayHello(); // ✅ 正常運作！函式宣告會被完整提升
+
+function sayHello() {
+  console.log("Hello!");
+}
+```
+
+### 函式表達式提升
+
+```javascript
+// sayHi(); // ❌ 錯誤！Not a function
+var sayHi = function() {
+  console.log("Hi!");
+};
+
+// JavaScript 實際上會將其視為：
+var sayHi;        // 提升並初始化為 undefined
+// sayHi();       // 錯誤：sayHi is not a function
+sayHi = function() { ... };
+```
+
+### `let` 與 `const` 的提升（暫時性死區 TDZ）
+
+```javascript
+// console.log(x); // ❌ ReferenceError!
+let x = 10;
+
+// 從區塊開始到實際執行宣告語句這段期間，
+// 變數處於「暫時性死區（Temporal Dead Zone, TDZ）」，無法被存取。
+```
+
+---
+
+## `this` 關鍵字
+
+`this` 是一個特殊的關鍵字，指向**執行環境的擁有者**。它的值取決於函式**如何被呼叫**，而不是它在哪裡被定義。
+
+### 1. 全域環境
+
+```javascript
+console.log(this); // 瀏覽器中為 Window，Node.js 中為 global（模組中為 {}）
+```
+
+### 2. 在物件方法中
+
+```javascript
+const user = {
+  name: "Alice",
+  greet() {
+    console.log(`Hello, I'm ${this.name}`);
+  }
+};
+
+user.greet(); // "Hello, I'm Alice" — this 指向 user 物件
+```
+
+### 3. 獨立呼叫的函式
+
+```javascript
+function showThis() {
+  console.log(this);
+}
+
+showThis(); // 非嚴格模式下為 Window/global，嚴格模式下為 undefined
+```
+
+### 4. 建構函式（Constructor Function）
+
+```javascript
+function Person(name) {
+  this.name = name;
+}
+
+const alice = new Person("Alice");
+console.log(alice.name); // "Alice" — this 指向新建立的物件
+```
+
+### 5. 箭頭函式（Arrow Functions）
+
+箭頭函式**沒有自己的 `this`**，它們會直接繼承外層詞法作用域的 `this`。
+
+```javascript
+const user = {
+  name: "Bob",
+  regularFunction: function() {
+    console.log(this.name); // "Bob"
+  },
+  arrowFunction: () => {
+    console.log(this.name); // undefined（繼承自全域作用域）
+  }
+};
+
+user.regularFunction();
+user.arrowFunction();
+```
+
+### 6. 使用 `call`、`apply`、`bind` 明確綁定
+
+```javascript
+function introduce() {
+  console.log(`Hi, I'm ${this.name}`);
+}
+
+const person = { name: "Charlie" };
+
+introduce.call(person);   // "Hi, I'm Charlie"
+introduce.apply(person);  // "Hi, I'm Charlie"
+
+const boundIntroduce = introduce.bind(person);
+boundIntroduce();         // "Hi, I'm Charlie"
+```
+
+| 方法 | 用途 |
+|--------|-------|
+| `call(this, arg1, arg2)` | 指定 `this` 並逐一傳入引數來立即呼叫函式 |
+| `apply(this, [arg1, arg2])` | 指定 `this` 並以陣列形式傳入引數來立即呼叫函式 |
+| `bind(this)` | 回傳一個永久綁定該 `this` 的新函式（不會立即執行） |
+
+---
+
+## 嚴格模式（Strict Mode）
+
+`"use strict"` 會啟用 JavaScript 的嚴格變體模式，協助捕捉常見的撰寫錯誤。
+
+```javascript
+"use strict";
+
+x = 10; // ❌ 錯誤！必須先宣告變數
+
+(function() {
+  "use strict";
+  // 僅在此函式內部啟用嚴格模式
+})();
+```
+
+**嚴格模式下的主要變更：**
+- 變數必須經過宣告才能使用
+- 獨立呼叫的函式中，`this` 會是 `undefined`
+- 不允許重複的參數名稱
+- 不允許對變數或函式使用 `delete`
+- 禁止使用舊式八進位語法
+
+---
+
+## 作用域鏈實戰範例
+
+```javascript
+const global = "global";
+
+function outer() {
+  const outerVar = "outer";
+
+  function middle() {
+    const middleVar = "middle";
+
+    function inner() {
+      const innerVar = "inner";
+
+      console.log(global);    // 在全域作用域中找到
+      console.log(outerVar);  // 在 outer() 中找到
+      console.log(middleVar); // 在 middle() 中找到
+      console.log(innerVar);  // 在 inner() 中找到
+    }
+
+    inner();
+  }
+
+  middle();
+}
+
+outer();
+```
+
+**視覺化作用域鏈：**
+```
+inner() 作用域 → middle() 作用域 → outer() 作用域 → 全域作用域
+```
+
+---
+
+## 常見陷阱
+
+### 陷阱 1：在迴圈中使用 `var`
+
+```javascript
+for (var i = 0; i < 3; i++) {
+  setTimeout(() => console.log(i), 100);
+}
+// 輸出：3, 3, 3（而不是 0, 1, 2！）
+
+// 修正：改用 let（區塊作用域）
+for (let i = 0; i < 3; i++) {
+  setTimeout(() => console.log(i), 100);
+}
+// 輸出：0, 1, 2
+```
+
+### 陷阱 2：回呼函式（Callbacks）中的 `this`
+
+```javascript
+const user = {
+  name: "Alice",
+  friends: ["Bob", "Charlie"],
+  showFriends: function() {
+    this.friends.forEach(function(friend) {
+      console.log(`${this.name} is friends with ${friend}`);
+      // ❌ this.name 會是 undefined！
+    });
+  }
+};
+
+// 修正 1：改用箭頭函式（自動繼承外層 this）
+showFriends() {
+  this.friends.forEach(friend => {
+    console.log(`${this.name} is friends with ${friend}`);
+  });
+}
+
+// 修正 2：先將 this 存進區域變數
+showFriends: function() {
+  const self = this;
+  this.friends.forEach(function(friend) {
+    console.log(`${self.name} is friends with ${friend}`);
+  });
+}
+```
+
+### 陷阱 3：意外建立全域變數
+
+```javascript
+function setup() {
+  count = 0; // ❌ 忘記寫 let/const/var → 意外建立了全域變數！
+  // 在嚴格模式下這會直接拋出錯誤
+}
+
+setup();
+console.log(count); // 0（全域皆可存取！）
+```
+
+---
+
+## 實作練習
+
+### 練習 1：預測輸出結果
+
+```javascript
+var x = 10;
+
+function foo() {
+  console.log(x);
+  var x = 20;
+}
+
+foo();
+```
+
+**問題：** 會印出什麼？為什麼？
+
+### 練習 2：追蹤作用域鏈
+
+```javascript
+const a = 1;
+
+function one() {
+  const b = 2;
+
+  function two() {
+    const c = 3;
+    console.log(a + b + c);
+  }
+
+  two();
+}
+
+one();
+```
+
+請追蹤每個變數的作用域鏈查找路徑。
+
+### 練習 3：修正 `this` 問題
+
+```javascript
+const counter = {
+  count: 0,
+  increment: function() {
+    setInterval(function() {
+      this.count++;
+      console.log(this.count);
+    }, 1000);
+  }
+};
+```
+
+目前的 `this.count` 會印出 `NaN`，請修正它。
+
+### 練習 4：實作 `call` 的行為
+
+在不使用 `.call()` 的情況下，寫出能達到相同效果的程式碼。
+
+```javascript
+function greet(greeting) {
+  console.log(`${greeting}, ${this.name}!`);
+}
+
+const person = { name: "Alice" };
+// 在這裡寫下你的程式碼，以 person 作為 this 來呼叫 greet
+```
+
+### 練習 5：提升（Hoisting）測驗
+
+這段程式碼會輸出什麼？
+
+```javascript
+console.log(a);
+var a = 5;
+
+console.log(b);
+let b = 10;
+
+foo();
+function foo() { console.log("foo"); }
+
+bar();
+var bar = function() { console.log("bar"); };
+```
+
+---
+
+## 重點整理
+
+- **執行環境（Execution Context）**是程式碼執行的容器（分為全域或函式）
+- **呼叫堆疊（Call Stack）**負責追蹤目前正在執行的函式
+- **作用域（Scope）**決定變數的可存取範圍：全域、函式或區塊
+- **`let`/`const`** 採用區塊作用域；**`var`** 採用函式作用域
+- **詞法作用域（Lexical scope）**代表作用域是由程式碼撰寫的位置決定
+- **提升（Hoisting）**會將宣告移至頂端；`var` 會初始化為 `undefined`，`let`/`const` 則會進入暫時性死區（TDZ）
+- **`this`** 的指向取決於函式如何被呼叫，而非定義位置
+- **箭頭函式**沒有自己的 `this`，會直接繼承父層作用域的 `this`
+- **`"use strict"`** 可防止常見的撰寫失誤與靜默錯誤
+
+---
+
+## 下一步
+
+掌握了作用域與執行環境後，你已經準備好學習：
+- **閉包（Closures）** — 能夠記住自己誕生作用域的函式
+- **高階函式（Higher-Order Functions）** — 操作其他函式的函式
+- **物件與原型（Objects and Prototypes）** — 物件導向模式中的 `this`
+
+祝寫 Code 愉快！🚀

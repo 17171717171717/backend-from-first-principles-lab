@@ -1,0 +1,613 @@
+# JavaScript 中的高階函式（Higher-Order Functions）
+
+## 概述
+
+高階函式（Higher-Order Functions，簡稱 HOF）是 JavaScript 最強大的特性之一。只要一個函式符合以下任一條件，就稱為「高階函式」：**接收函式作為參數**，或是**回傳一個函式作為結果**。理解高階函式是寫出乾淨、模組化且具函式式風格（Functional-style）JavaScript 程式碼的關鍵。
+
+---
+
+## 什麼讓函式成為「高階」？
+
+在 JavaScript 中，函式是**一等公民（First-Class Citizens）**，這代表：
+- 函式可以指派給變數
+- 函式可以儲存在陣列與物件中
+- 函式可以作為參數傳遞給其他函式
+- 函式可以從其他函式中被回傳
+
+```javascript
+// 一般函式
+function regular() {
+  return 42;
+}
+
+// 高階函式（接收函式作為參數）
+function hofTakes(fn) {
+  return fn();
+}
+
+// 高階函式（回傳一個函式）
+function hofReturns() {
+  return function() {
+    return "Hello!";
+  };
+}
+
+console.log(hofTakes(regular));    // 42
+console.log(hofReturns()());       // "Hello!"
+```
+
+---
+
+## 函式作為參數（回呼函式 / Callbacks）
+```javascript
+// ❌ 錯誤：直接呼叫，當下立刻執行，不會等 2 秒
+setTimeout(sayHi(), 2000);
+
+// ✅ 正確：把函式傳進去，交給計時器在 2 秒後「回頭呼叫」
+setTimeout(sayHi, 2000);
+
+// 後端實戰也是同個邏輯：有 HTTP 請求打進來時，框架才回頭呼叫你的函式
+app.get("/users", handleGetUsers);
+```
+高階函式最常見的用法，就是將函式作為參數傳入——這些被傳入的函式稱為**回呼函式（Callbacks）**。
+
+### 基本範例
+
+```javascript
+function greet(name, formatter) {
+  return formatter(name);
+}
+
+function uppercase(str) {
+  return str.toUpperCase();
+}
+
+function excited(str) {
+  return str + "!!!";
+}
+
+console.log(greet("alice", uppercase)); // "ALICE"
+console.log(greet("bob", excited));     // "bob!!!"
+```
+
+### 實務範例：自訂記錄器（Logger）
+
+```javascript
+function logMessage(message, logger) {
+  const timestamp = new Date().toISOString();
+  logger(`[${timestamp}] ${message}`);
+}
+
+logMessage("Server started", console.log);
+logMessage("Error occurred", console.error);
+```
+
+---
+
+## 回傳函式的函式
+
+回傳其他函式的函式能建立非常強大的設計模式，例如**函式工廠（Function Factories）**與**偏函式應用（Partial Application）**。
+
+### 函式工廠（Function Factory）
+
+```javascript
+function makeMultiplier(factor) {
+  return function(number) {
+    return number * factor;
+  };
+}
+
+const double = makeMultiplier(2);
+const triple = makeMultiplier(3);
+const quadruple = makeMultiplier(4);
+
+console.log(double(5));    // 10
+console.log(triple(5));    // 15
+console.log(quadruple(5)); // 20
+```
+
+### 偏函式應用（Partial Application）
+
+先固定某個函式的部分參數，藉此產生一個需要較少參數的新函式：
+
+```javascript
+function greet(greeting, name) {
+  return `${greeting}, ${name}!`;
+}
+
+function partial(fn, ...fixedArgs) {
+  return function(...remainingArgs) {
+    return fn(...fixedArgs, ...remainingArgs);
+  };
+}
+
+const sayHello = partial(greet, "Hello");
+console.log(sayHello("Alice")); // "Hello, Alice!"
+console.log(sayHello("Bob"));   // "Hello, Bob!"
+```
+
+---
+
+## 內建的高階函式
+
+JavaScript 陣列內建了許多強大的高階函式。
+
+### `forEach` — 對每個元素執行操作
+
+```javascript
+const fruits = ["apple", "banana", "cherry"];
+
+fruits.forEach(function(fruit, index) {
+  console.log(`${index}: ${fruit}`);
+});
+
+// 使用箭頭函式
+fruits.forEach((fruit, index) => {
+  console.log(`${index}: ${fruit}`);
+});
+```
+
+### `map` — 轉換每個元素
+
+對陣列中的每個元素套用函式，並建立一個全新的陣列。
+
+```javascript
+const numbers = [1, 2, 3, 4, 5];
+
+const doubled = numbers.map(n => n * 2);
+console.log(doubled); // [2, 4, 6, 8, 10]
+
+const names = ["alice", "bob", "charlie"];
+const capitalized = names.map(name => name.charAt(0).toUpperCase() + name.slice(1));
+console.log(capitalized); // ["Alice", "Bob", "Charlie"]
+```
+
+### `filter` — 篩選符合條件的元素
+
+建立一個新陣列，只保留通過條件測試的元素。
+
+```javascript
+const numbers = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+const evens = numbers.filter(n => n % 2 === 0);
+console.log(evens); // [2, 4, 6, 8, 10]
+
+const users = [
+  { name: "Alice", age: 25 },
+  { name: "Bob", age: 17 },
+  { name: "Charlie", age: 30 }
+];
+
+const adults = users.filter(user => user.age >= 18);
+console.log(adults);
+// [{ name: "Alice", age: 25 }, { name: "Charlie", age: 30 }]
+```
+
+### `reduce` — 歸納為單一值
+
+```javascript
+const numbers = [1, 2, 3, 4, 5];
+
+const sum = numbers.reduce((acc, curr) => acc + curr, 0);
+console.log(sum); // 15
+
+// 找出最大值
+const max = numbers.reduce((max, n) => n > max ? n : max, numbers[0]);
+console.log(max); // 5
+
+// 攤平陣列
+const nested = [[1, 2], [3, 4], [5, 6]];
+const flat = nested.reduce((acc, arr) => [...acc, ...arr], []);
+console.log(flat); // [1, 2, 3, 4, 5, 6]
+
+// 計算出現次數
+const words = ["apple", "banana", "apple", "cherry", "banana", "apple"];
+const count = words.reduce((acc, word) => {
+  acc[word] = (acc[word] || 0) + 1;
+  return acc;
+}, {});
+console.log(count); // { apple: 3, banana: 2, cherry: 1 }
+```
+
+### `find` — 尋找第一個符合條件的元素
+
+```javascript
+const users = [
+  { id: 1, name: "Alice" },
+  { id: 2, name: "Bob" },
+  { id: 3, name: "Charlie" }
+];
+
+const user = users.find(u => u.id === 2);
+console.log(user); // { id: 2, name: "Bob" }
+```
+
+### `some` 與 `every`
+
+```javascript
+const numbers = [2, 4, 6, 8, 9];
+
+console.log(numbers.some(n => n % 2 !== 0));  // true（至少有一個奇數）
+console.log(numbers.every(n => n % 2 === 0)); // false（並非全部都是偶數）
+```
+
+### 搭配比較函式的 `sort`
+
+```javascript
+const numbers = [3, 1, 4, 1, 5, 9, 2];
+
+// 遞增排序
+console.log(numbers.sort((a, b) => a - b)); // [1, 1, 2, 3, 4, 5, 9]
+
+// 遞減排序
+console.log(numbers.sort((a, b) => b - a)); // [9, 5, 4, 3, 2, 1, 1]
+
+// 依據物件屬性排序
+const users = [
+  { name: "Charlie", age: 30 },
+  { name: "Alice", age: 25 },
+  { name: "Bob", age: 35 }
+];
+
+users.sort((a, b) => a.age - b.age);
+console.log(users.map(u => u.name)); // ["Alice", "Charlie", "Bob"]
+```
+
+---
+
+## 串鏈高階函式（Chaining）
+
+將多個高階函式串聯在一起時，會展現極強的表達力：
+
+```javascript
+const users = [
+  { name: "alice", age: 25, active: true },
+  { name: "bob", age: 17, active: false },
+  { name: "charlie", age: 30, active: true },
+  { name: "diana", age: 22, active: true }
+];
+
+// 取得所有啟用中且成年的使用者姓名，首字大寫並排序
+const result = users
+  .filter(user => user.active)                               // 只保留啟用中的使用者
+  .filter(user => user.age >= 18)                            // 只保留成年人
+  .map(user => user.name)                                    // 取出姓名
+  .map(name => name.charAt(0).toUpperCase() + name.slice(1)) // 首字大寫
+  .sort();                                                   // 依字母排序
+
+console.log(result); // ["Alice", "Charlie", "Diana"]
+```
+
+---
+
+## 自訂高階函式
+
+### 自訂 `map`
+等同於把兩個東西交給 myMap：
+
+array = [1, 2, 3]
+
+callback = n => n * 2（一個「給你一個數，回傳它的兩倍」的小機器）
+
+```javascript
+function myMap(array, callback) {
+  const result = [];
+  for (let i = 0; i < array.length; i++) {
+    result.push(callback(array[i], i, array));
+  }
+  return result;
+}
+
+console.log(myMap([1, 2, 3], n => n * 2)); // [2, 4, 6]
+```
+
+### 自訂 `filter`
+
+```javascript
+function myFilter(array, callback) {
+  const result = [];
+  for (let i = 0; i < array.length; i++) {
+    if (callback(array[i], i, array)) {
+      result.push(array[i]);
+    }
+  }
+  return result;
+}
+
+console.log(myFilter([1, 2, 3, 4, 5], n => n > 2)); // [3, 4, 5]
+```
+
+### 自訂 `once` — 讓函式只執行一次
+
+```javascript
+function once(fn) {
+  let called = false;
+  let result;
+
+  return function(...args) {
+    if (!called) {
+      called = true;
+      result = fn.apply(this, args);
+    }
+    return result;
+  };
+}
+
+const initialize = once(() => {
+  console.log("Initializing...");
+  return { status: "ready" };
+});
+
+initialize(); // "Initializing..."
+initialize(); // 無輸出，直接回傳快取結果
+initialize(); // 無輸出，直接回傳快取結果
+```
+
+### 自訂 `debounce`（防抖）— 延遲執行
+
+```javascript
+function debounce(fn, delay) {
+  let timeoutId;
+
+  return function(...args) {
+    clearTimeout(timeoutId);
+    timeoutId = setTimeout(() => {
+      fn.apply(this, args);
+    }, delay);
+  };
+}
+
+const search = debounce((query) => {
+  console.log(`Searching for: ${query}`);
+}, 300);
+
+search("a");
+search("ab");
+search("abc"); // 只有這次會在 300ms 後實際執行
+```
+
+### 自訂 `throttle`（節流）— 限制執行頻率
+
+```javascript
+function throttle(fn, limit) {
+  let inThrottle;
+
+  return function(...args) {
+    if (!inThrottle) {
+      fn.apply(this, args);
+      inThrottle = true;
+      setTimeout(() => inThrottle = false, limit);
+    }
+  };
+}
+
+const handleScroll = throttle(() => {
+  console.log("Scroll event handled");
+}, 1000);
+
+// handleScroll 每秒最多只會執行一次
+```
+
+### 自訂 `memoize`（記憶化）— 快取運算結果
+
+```javascript
+function memoize(fn) {
+  const cache = new Map();
+
+  return function(...args) {
+    const key = JSON.stringify(args);
+    if (cache.has(key)) {
+      return cache.get(key);
+    }
+    const result = fn.apply(this, args);
+    cache.set(key, result);
+    return result;
+  };
+}
+
+const slowFib = memoize(function fib(n) {
+  if (n <= 1) return n;
+  return fib(n - 1) + fib(n - 2);
+});
+
+console.log(slowFib(40)); // 因為有快取，執行速度極快！
+```
+
+---
+
+## 函式式程式設計模式（Functional Programming Patterns）
+
+### 函式組合（Composition）
+
+將多個函式組合起來，讓前一個函式的輸出成為下一個函式的輸入：
+
+```javascript
+const compose = (...fns) => (value) =>
+  fns.reduceRight((acc, fn) => fn(acc), value);
+
+const pipe = (...fns) => (value) =>
+  fns.reduce((acc, fn) => fn(acc), value);
+
+const add5 = x => x + 5;
+const multiplyBy2 = x => x * 2;
+const toString = x => String(x);
+
+const composed = compose(toString, multiplyBy2, add5);
+console.log(composed(10)); // "30" (10 + 5 = 15, 15 * 2 = 30, "30")
+
+const piped = pipe(add5, multiplyBy2, toString);
+console.log(piped(10)); // "30"（結果相同，但撰寫順序由左至右）
+```
+
+### 柯里化（Currying）
+
+將接收多個參數的函式，轉換成一連串只接收單一參數的函式：
+
+```javascript
+function curry(fn) {
+  return function curried(...args) {
+    if (args.length >= fn.length) {
+      return fn.apply(this, args);
+    }
+    return function(...nextArgs) {
+      return curried.apply(this, [...args, ...nextArgs]);
+    };
+  };
+}
+
+function sum(a, b, c) {
+  return a + b + c;
+}
+
+const curriedSum = curry(sum);
+console.log(curriedSum(1)(2)(3)); // 6
+console.log(curriedSum(1, 2)(3)); // 6
+console.log(curriedSum(1)(2, 3)); // 6
+```
+
+---
+
+## 常見錯誤
+
+### 錯誤 1：在 `map` 中直接修改原陣列
+
+```javascript
+// ❌ map 不應該修改原陣列，它應該用來回傳轉換後的新值
+const nums = [1, 2, 3];
+nums.map(n => {
+  nums.push(n * 2); // 千萬別這麼做！
+});
+
+// ✅ 正確做法：回傳轉換後的值
+const doubled = nums.map(n => n * 2);
+```
+
+### 錯誤 2：箭頭函式忘記寫 `return`
+
+```javascript
+// ❌ 隱含回傳（Implicit return）只有在沒有大括號 {} 時才生效
+const doubled = [1, 2, 3].map(n => {
+  n * 2; // 漏了 return！
+});
+// [undefined, undefined, undefined]
+
+// ✅ 省略大括號，或明確加上 return
+const doubled = [1, 2, 3].map(n => n * 2);
+const doubled2 = [1, 2, 3].map(n => { return n * 2; });
+```
+
+### 錯誤 3：用 `forEach` 來做資料轉換
+
+```javascript
+// ❌ forEach 不會回傳任何值（永遠回傳 undefined）
+const result = [1, 2, 3].forEach(n => n * 2);
+console.log(result); // undefined
+
+// ✅ 資料轉換請使用 map
+const doubled = [1, 2, 3].map(n => n * 2);
+```
+
+### 錯誤 4：在串鏈過程中產生副作用（Side Effects）
+
+```javascript
+// ❌ 避免在串鏈操作中直接修改原始物件的屬性
+const users = [...];
+users
+  .filter(u => u.active)
+  .forEach(u => delete u.password); // 在串鏈中直接修改原物件
+```
+
+---
+
+## 實作練習
+
+### 練習 1：自訂 `flatMap`
+
+實作一個 `flatMap` 函式，一次完成映射（map）與單層攤平（flatten）。
+
+```javascript
+function flatMap(array, callback) {
+  // 在這裡寫下你的程式碼
+}
+
+console.log(flatMap([1, 2, 3], n => [n, n * 2]));
+// [1, 2, 2, 4, 3, 6]
+```
+
+### 練習 2：分組函式（Group By）
+
+使用 `reduce` 實作一個 `groupBy` 函式。
+
+```javascript
+const users = [
+  { name: "Alice", role: "admin" },
+  { name: "Bob", role: "user" },
+  { name: "Charlie", role: "admin" }
+];
+
+// 預期結果：
+// {
+//   admin: [{ name: "Alice", role: "admin" }, { name: "Charlie", role: "admin" }],
+//   user: [{ name: "Bob", role: "user" }]
+// }
+```
+
+### 練習 3：資料處理管線（Pipeline）
+
+建立一個函式，能將資料依序通過多個轉換函式。
+
+```javascript
+const pipeline = [
+  x => x + 1,
+  x => x * 2,
+  x => x - 3
+];
+
+// 從 5 開始：(5 + 1) * 2 - 3 = 9
+```
+
+### 練習 4：自訂 `zipWith`
+
+使用指定的函式將兩個陣列對應位置的元素合併。
+
+```javascript
+function zipWith(arr1, arr2, fn) {
+  // 在這裡寫下你的程式碼
+}
+
+console.log(zipWith([1, 2, 3], [4, 5, 6], (a, b) => a + b));
+// [5, 7, 9]
+```
+
+### 練習 5：非同步高階函式（Async HOF）
+
+建立一個高階函式，為任何非同步函式加上重試（Retry）機制。
+
+```javascript
+function withRetry(fn, maxAttempts) {
+  // 回傳一個最多重試 fn 達 maxAttempts 次的函式
+}
+```
+
+---
+
+## 重點整理
+
+- **高階函式（HOF）**是指接收函式作為參數，或回傳函式的函式
+- JavaScript 將函式視為**一等公民（First-Class Citizens）**
+- 內建陣列 HOF 包含：`map`、`filter`、`reduce`、`find`、`some`、`every`、`sort`
+- **串鏈（Chaining）**高階函式可打造易讀的資料轉換管線
+- 自訂 HOF（如 `debounce`、`throttle`、`memoize`、`once`）可解決許多實務問題
+- **函式組合（Composition）**與**柯里化（Currying）**是強大的函式式設計模式
+- 使用 `map` 時務必回傳值；`forEach` 僅用於執行副作用（如印出 Log）
+
+---
+
+## 下一步
+
+以高階函式為基礎，接下來可以深入學習：
+- **閉包（Closures）** — 被回傳的函式如何記住它們的作用域
+- **回呼函式（Callbacks）** — 搭配 HOF 的非同步處理模式
+- **陣列方法深入剖析** — 徹底掌握每一個陣列 HOF
+
+祝寫 Code 愉快！🚀
